@@ -2562,13 +2562,65 @@ class Win(QMainWindow):
         if data and data.get("id") is not None:
             self.open_book(data["id"])
 
+    def find_moved_book(self, row):
+        """Ищем файл, который переехал или был переименован, среди известных папок."""
+        old = Path(row["path"])
+        name = old.name.lower()
+        roots = []
+        for d in list(S.get("folders") or []) + list(self.lib.folders()):
+            p = Path(d)
+            if p.is_dir() and not any(norm(p) == norm(r) for r in roots):
+                roots.append(p)
+        found = []
+        for root in roots[:32]:
+            for dirpath, dirnames, files in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for f in files:
+                    if f.lower() != name:
+                        continue
+                    p = Path(dirpath) / f
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    score = (int(st.st_size == (row["size"] or -1)),
+                             int(abs(st.st_mtime - (row["mtime"] or 0)) < 2))
+                    found.append((score, str(p)))
+                if len(found) >= 64:
+                    break
+            if len(found) >= 64:
+                break
+        found.sort(reverse=True)
+        return found[0][1] if found else None
+
+    def restore_book_path(self, bid, row):
+        """Возвращает актуальную запись или None, если файл указать не удалось."""
+        path = self.find_moved_book(row)
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, ui_text("Укажите файл книги"), str(Path(row["path"]).parent),
+                ui_text("Файл книги (*)"), options=file_dialog_options())
+        if not path or not Path(path).is_file():
+            return None
+        bid = self.lib.set_path(bid, path)
+        new = self.lib.book(bid)
+        if not new or not Path(new["path"]).is_file():
+            return None
+        self.reload()
+        self.say(f"{ui_text('Путь книги обновлён: ')}{new['path']}", 5000)
+        return new
+
     def open_book(self, bid):
         QApplication.instance().setProperty("main_window", self)
         row = self.lib.book(bid)
         if not row:
             return
         if not Path(row["path"]).is_file():
-            QMessageBox.warning(self, ui_text("Нет файла"), ui_text("Файл недоступен: ") + row["path"]); return
+            missing = row["path"]
+            row = self.restore_book_path(bid, row)
+            if row is None:
+                QMessageBox.warning(self, ui_text("Нет файла"), ui_text("Файл недоступен: ") + missing); return
+            bid = row["id"]
         # Если книга уже открыта — просто активируем её окно.
         for r in self.readers:
             if getattr(r, "bid", None) == bid:
@@ -2581,9 +2633,9 @@ class Win(QMainWindow):
             try:
                 r = Reader(self.lib, row)
             except FormatError as e:
-                QMessageBox.warning(self, "Не удалось открыть", str(e)); return
+                QMessageBox.warning(self, ui_text("Не удалось открыть"), str(e)); return
             except Exception as e:
-                QMessageBox.critical(self, "Ошибка открытия", f"{type(e).__name__}: {e}"); return
+                QMessageBox.critical(self, ui_text("Ошибка открытия"), f"{type(e).__name__}: {e}"); return
             r.setAttribute(Qt.WA_DeleteOnClose)
             r.closed.connect(self.reader_closed)
             r.destroyed.connect(lambda _=None, rr=r: self.reader_closed(rr))

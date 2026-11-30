@@ -1040,6 +1040,8 @@ class TestHomeAndTabs(unittest.TestCase):
             self.assertEqual(i18n.ui_text("Часть 2"), "Part 2")
             self.assertEqual(i18n.ui_text("Слайд 7"), "Slide 7")
             self.assertEqual(i18n.ui_text("Копировать  (Ctrl+C)"), "Copy  (Ctrl+C)")
+            self.assertEqual(i18n.ui_text("Укажите файл книги"), "Locate the book file")
+            self.assertEqual(i18n.ui_text("Путь книги обновлён: "), "Book path updated: ")
             common.S["language"] = "ru"
             self.assertEqual(i18n.ui_text("Part 2"), "Часть 2")
             self.assertEqual(i18n.ui_text("Slide 7"), "Слайд 7")
@@ -1071,6 +1073,26 @@ class TestHomeAndTabs(unittest.TestCase):
         finally:
             common.S["language"] = old
             i18n.apply_language(self.win)
+
+    def test_missing_book_path_is_restored(self):
+        src = make_book(TMP / "moved.fb2", "Переехавшая")
+        bid = self.win.import_path(str(src))
+        dst_dir = TMP / "moved_books"
+        dst_dir.mkdir(exist_ok=True)
+        dst = dst_dir / src.name
+        src.rename(dst)
+        old_path = self.win.lib.book(bid)["path"]
+        self.assertFalse(Path(old_path).is_file())
+        try:
+            found = self.win.find_moved_book(self.win.lib.book(bid))
+            self.assertEqual(common.norm(found), common.norm(dst))
+            self.win.open_book(bid)
+            self.assertIsNotNone(self.win.reader)
+            self.assertEqual(self.win.reader.bid, bid)
+            self.assertEqual(Path(self.win.lib.book(bid)["path"]).resolve(), dst.resolve())
+        finally:
+            for r in list(self.win.readers):
+                r.close()
 
     def test_auto_theme(self):
         with settings(auto_theme=True, theme_day_start=0, theme_night_start=0):

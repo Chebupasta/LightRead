@@ -176,6 +176,36 @@ class Library:
         r = self.q("SELECT * FROM books WHERE path=?", (norm(path),))
         return r[0] if r else None
 
+    def set_path(self, bid, path):
+        """Перевязать книгу с новым местоположением файла, сохранив заметки и прогресс."""
+        old = self.book(bid)
+        if not old:
+            return None
+        key = norm(path)
+        dup = self.by_path(key)
+        if dup and dup["id"] != bid:
+            # файл уже есть в библиотеке — переносим все пользовательские данные
+            keep, gone = dup["id"], bid
+            with self.lock:
+                for t in ("marks", "notes", "stats", "book_tag", "coll_book"):
+                    self.c.execute(f"UPDATE OR IGNORE {t} SET book=? WHERE book=?", (keep, gone))
+                self.c.execute("DELETE FROM books WHERE id=?", (gone,))
+                self.c.commit()
+            gone_cover, keep_cover = COVERS / f"{gone}.png", COVERS / f"{keep}.png"
+            if keep_cover.exists():
+                try:
+                    gone_cover.unlink()
+                except OSError:
+                    pass
+            return keep
+        try:
+            st = Path(path).stat()
+            self.x("UPDATE books SET path=?,size=?,mtime=? WHERE id=?",
+                   (key, st.st_size, st.st_mtime, bid))
+        except OSError:
+            self.x("UPDATE books SET path=? WHERE id=?", (key, bid))
+        return bid
+
     def _smart_match(self, b, r, tagged=None):
         if r.get("status") and b["status"] != r["status"]:
             return False

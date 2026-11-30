@@ -192,6 +192,8 @@ T = {
     "</b> · Серия дней: <b>": "</b> · Day streak: <b>", "(без названия)": "(untitled)",
     "Скачано: ": "Downloaded: ", "Цель на сегодня: ": "Today's goal: ",
     ". Копия: ": ". Copy: ", "Файл недоступен: ": "File unavailable: ",
+    "Укажите файл книги": "Locate the book file", "Файл книги (*)": "Book file (*)",
+    "Путь книги обновлён: ": "Book path updated: ",
     "Озвучка: вкл/выкл": "Read aloud: on/off", "Следующая страница": "Next page",
     "Удалить ": "Delete ", " файлов с диска?": " files from disk?",
     "Укажи URL релизов в настройках": "Set release URL in settings",
