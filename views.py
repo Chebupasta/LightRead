@@ -11,6 +11,7 @@ from PySide6.QtGui import (QColor, QFont, QFontDatabase, QImage, QPainter, QPixm
 from PySide6.QtWidgets import QWidget, QScrollBar
 
 from common import theme, PDF_LOCK, S
+from i18n import ui_text
 
 
 @functools.lru_cache(maxsize=None)
@@ -991,7 +992,7 @@ class FixedView(QWidget):
 
     def add_note(self, color, note=""):
         page = self.page
-        text = self.src.text(page).strip() or f"Стр. {page + 1}"
+        text = self.src.text(page).strip() or f"{ui_text('Стр. ')}{page + 1}"
         return dict(chapter=0, start=page, end=page, color=color, text=text[:160], note=note)
 
     def page_text(self): return self.src.text(self.page)
@@ -1144,7 +1145,8 @@ class FixedView(QWidget):
                     txt.setAlpha(140)
                     p.setPen(txt)
                     f = p.font(); f.setPointSize(11); p.setFont(f)
-                    p.drawText(QRectF(sx, sy, r.width(), r.height()), Qt.AlignCenter, f"стр. {i + 1}")
+                    p.drawText(QRectF(sx, sy, r.width(), r.height()), Qt.AlignCenter,
+                               f"{ui_text('стр. ')}{i + 1}")
                 p.setPen(QPen(QColor(0, 0, 0, 60), 1))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(QRectF(sx, sy, r.width(), r.height()))

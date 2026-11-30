@@ -16,8 +16,18 @@ from common import S, HL, THEMES, theme, norm_theme, hms, ACCENT, PDF_LOCK, OFFI
 from formats import open_source, open_source_no_cover, open_exact_source, FormatError, plain
 from views import ReflowView, FixedView, pick_font, chapter_text
 from services import Tts, StarDict
-from i18n import apply_language, ui_text
+from i18n import apply_language, ui_text, file_dialog_options
 from theming import apply_theme, chrome
+
+_AUTO_TITLE = re.compile(r"^(Часть|Part|Глава|Chapter|Раздел|Section|Слайд|Slide) \d+$")
+_AUTO_PLAIN = {"Начало", "Примечания", "Комментарии", "Beginning", "Notes", "Comments"}
+
+
+def _auto_title(title):
+    """Переводим только авто-заголовки, не трогая названия из книги."""
+    if _AUTO_TITLE.match(title or "") or title in _AUTO_PLAIN:
+        return ui_text(title)
+    return title
 
 
 def export_notes(rows, book, path):
@@ -36,7 +46,7 @@ def export_notes(rows, book, path):
                        f"{r['text']}</blockquote>" + (f"<p><i>{r['note']}</i></p>" if r["note"] else ""))
         else:
             out.append(f"«{r['text']}»" + (f"\n[{r['note']}]" if r["note"] else "") +
-                       f"\n— {book['title']}, гл. {r['chapter'] + 1}\n")
+                       f"\n— {book['title']}{ui_text(', гл. ')}{r['chapter'] + 1}\n")
     body = "\n".join(out)
     if ext == "html":
         body = f"<meta charset='utf-8'><h1>{book['title']}</h1>" + body
@@ -660,6 +670,14 @@ class Reader(QMainWindow):
             self.sq.setFocus()
 
     def fill_toc(self):
+        # запоминаем раскрытые ветки, чтобы смена языка не схлопывала оглавление
+        expanded = set()
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        while stack:
+            it = stack.pop()
+            if it.isExpanded():
+                expanded.add(it.data(0, Qt.UserRole))
+            stack += [it.child(i) for i in range(it.childCount())]
         self.tree.clear()
         parents = [self.tree.invisibleRootItem()]
         for lvl, title, ch, anchor in self.src.toc:
@@ -667,11 +685,19 @@ class Reader(QMainWindow):
                 parents.pop()
             while len(parents) < lvl + 1:
                 parents.append(parents[-1])
-            it = QTreeWidgetItem(parents[-1], [title])
+            label = _auto_title(title)
+            it = QTreeWidgetItem(parents[-1], [label])
             it.setData(0, Qt.UserRole, (ch, anchor))
-            it.setToolTip(0, title)
+            it.setToolTip(0, label)
             parents.append(it)
+            if (ch, anchor) in expanded:
+                it.setExpanded(True)
         self.tree.expandToDepth(0)
+
+    def retranslate(self):
+        """Обновить строки, которые строятся вручную (оглавление, статус главы)."""
+        self.fill_toc()
+        self.on_changed()
 
     @staticmethod
     def _page_from_anchor(anchor):
@@ -693,7 +719,7 @@ class Reader(QMainWindow):
     def fill_marks(self):
         self.marks.clear()
         for r in self.lib.marks(self.bid):
-            it = QListWidgetItem(f"{r['title']}\n{(r['text'] or '')[:90]}")
+            it = QListWidgetItem(f"{_auto_title(r['title'])}\n{(r['text'] or '')[:90]}")
             it.setData(Qt.UserRole, dict(r)); self.marks.addItem(it)
 
     def mark_click(self, it):
@@ -834,8 +860,10 @@ class Reader(QMainWindow):
         rows = self.lib.notes(self.bid)
         if not rows:
             QMessageBox.information(self, "Экспорт", "Заметок пока нет."); return
-        p, _ = QFileDialog.getSaveFileName(self, "Экспорт заметок", f"{self.row['title']}.md",
-                                           "Markdown (*.md);;Текст (*.txt);;HTML (*.html);;JSON (*.json)")
+        p, _ = QFileDialog.getSaveFileName(
+            self, ui_text("Экспорт заметок"), f"{self.row['title']}.md",
+            ui_text("Markdown (*.md);;Текст (*.txt);;HTML (*.html);;JSON (*.json)"),
+            options=file_dialog_options())
         if p:
             export_notes(rows, self.row, p)
             QMessageBox.information(self, ui_text("Экспорт"), f"{ui_text('Сохранено: ')}{p}")
@@ -882,7 +910,7 @@ class Reader(QMainWindow):
         ch, pos = self.view.position()
         prog = self.view.progress()
         title = self.view.chap.title if getattr(self.view, "chap", None) else self.row["title"]
-        self.l_ch.setText(title[:52])
+        self.l_ch.setText(_auto_title(title)[:52])
         self.pg.blockSignals(True)
         self.pg.setRange(1, max(1, self.view.pages))
         self.pg.setValue(self.view.page + 1 if self.fixed else self.view.page + 1)
@@ -1061,8 +1089,9 @@ class Reader(QMainWindow):
         pd.close()
         if self.fixed and not hits:
             for _lvl, title, _ch, page in self.view.src.toc:
-                if ql in (title or "").lower():
-                    it = QListWidgetItem(f"Оглавление: {title}")
+                if ql in (title or "").lower() or ql in _auto_title(title or "").lower():
+                    it = QListWidgetItem(
+                        f"{ui_text('Оглавление: ')}{_auto_title(title or '')}")
                     it.setData(Qt.UserRole, (0, page))
                     self.sres.addItem(it)
                     hits += 1
@@ -1070,8 +1099,8 @@ class Reader(QMainWindow):
         self._hit_i = -1
         self.scount.setText(f"{hits}{ui_text(' совп.')}")
         if self.fixed and not hits:
-            self.say(
-                "Совпадений нет: у скана может отсутствовать текстовый слой", 6000)
+            self.say(ui_text(
+                "Совпадений нет: у скана может отсутствовать текстовый слой"), 6000)
         else:
             self.say(f"{ui_text('Найдено: ')}{hits}  (F3 / Shift+F3)", 4000)
 
@@ -1128,7 +1157,7 @@ class Reader(QMainWindow):
         self._tts_timer.stop()
         self._tts_words, self._tts_wi = [], 0
         self._tts_chunk_pos = -1
-        self.tts_now.setText("Озвучка не активна")
+        self.tts_now.setText(ui_text("Озвучка не активна"))
         self.tts_next_label.setText("—")
         if not self.fixed:
             self.view.sel = None
@@ -1173,7 +1202,7 @@ class Reader(QMainWindow):
     def _tts_labels(self):
         words = self._tts_words
         if not words or not self.tts_active:
-            self.tts_now.setText("Озвучка не активна")
+            self.tts_now.setText(ui_text("Озвучка не активна"))
             self.tts_next_label.setText("—")
             return
         i = min(self._tts_wi, len(words) - 1)

@@ -22,7 +22,7 @@ from common import (S, DATA, DB, COVERS, THEMES, VER, SEMANTIC, ACCENTS, PRESENT
 from formats import ALL_EXTS, open_source, open_source_no_cover, read_meta, plain, FormatError
 from library import Library
 from reader import Reader
-from i18n import apply_language, ui_text
+from i18n import apply_language, ui_text, file_dialog_options
 from views import PDF_LOCK
 from theming import apply_theme, chrome
 
@@ -37,6 +37,72 @@ def _book_word(n):
     if 2 <= n10 <= 4 and not 12 <= n100 <= 14:
         return "книги"
     return "книг"
+
+
+STATUS_LABELS = {"new": "Не начата", "reading": "Читаю",
+                 "read": "Прочитано", "planned": "Планирую"}
+
+
+def status_label(value):
+    """Локализованная подпись статуса; в настройках хранится каноническое значение."""
+    return ui_text(STATUS_LABELS.get(value, value or "—"))
+
+
+CHOICE_LABELS = {
+    "justify": "По ширине", "left": "По левому краю",
+    "paged": "Страницами", "scroll": "Прокрутка",
+    "width": "По ширине", "page": "По странице", "custom": "Вручную",
+    "indigo": "Индиго", "teal": "Бирюзовый", "violet": "Фиолетовый", "amber": "Янтарный",
+    "ru": "Русский", "en": "Английский",
+}
+
+HOTKEYS_RU = """
+<div style="line-height:150%">
+<h3>Общее</h3>
+F1 — справка · Ctrl+K — команды · Ctrl+1…9 — вкладка · Ctrl+Tab — следующая вкладка ·
+Ctrl+Shift+T — вернуть вкладку · Alt+←/→ — история вкладок ·
+Средняя кнопка по вкладке — закрыть · двойной клик по пустому месту — главная
+<h3>Библиотека</h3>
+Ctrl+O — открыть · F5 — сканировать · Ctrl+L / Ctrl+F — поиск · Ctrl+Shift+F — поиск по всем книгам · Ctrl+Shift+R — случайная книга · Ctrl+P — печать · Ctrl+D — вид ·
+F9 — дерево библиотеки · Alt+Enter — свойства файла
+<h3>Чтение</h3>
+Space / PgDn — вперёд · PgUp — назад · Home / End — начало / конец текста ·
+Ctrl+Home / Ctrl+End — первая / последняя глава · Ctrl+←/→ — глава ·
+Ctrl+G — к странице · Ctrl+Shift+C — копировать выделение · Ctrl+F — поиск ·
+F4 — содержание · Ctrl+B — закладка · Ctrl+N — заметки · Ctrl+T — озвучка ·
+Ctrl+R — автопрокрутка · F5 — тема · F6 — панель настройки · F7 — настройки ·
+F10 — режим фокуса · F11 — полный экран · Ctrl+W — закрыть
+<h3>Тачпад</h3>
+Два пальца — плавная прокрутка · горизонтальный свайп — листание (настраивается) ·
+Ctrl + сведение — зум · перетаскивание — панорама
+<h3>PDF</h3>
+Колесо — прокрутка · Ctrl+колесо — зум под курсором · 0 — по ширине ·
+9 — по странице · +/− — масштаб
+</div>"""
+
+HOTKEYS_EN = """
+<div style="line-height:150%">
+<h3>General</h3>
+F1 — help · Ctrl+K — commands · Ctrl+1…9 — tab · Ctrl+Tab — next tab ·
+Ctrl+Shift+T — reopen tab · Alt+←/→ — tab history ·
+Middle click on tab — close · double click on empty space — home
+<h3>Library</h3>
+Ctrl+O — open · F5 — scan · Ctrl+L / Ctrl+F — search · Ctrl+Shift+F — search all books · Ctrl+Shift+R — random book · Ctrl+P — print · Ctrl+D — view ·
+F9 — library tree · Alt+Enter — file properties
+<h3>Reading</h3>
+Space / PgDn — forward · PgUp — back · Home / End — start / end of text ·
+Ctrl+Home / Ctrl+End — first / last chapter · Ctrl+←/→ — chapter ·
+Ctrl+G — go to page · Ctrl+Shift+C — copy selection · Ctrl+F — search ·
+F4 — contents · Ctrl+B — bookmark · Ctrl+N — notes · Ctrl+T — read aloud ·
+Ctrl+R — autoscroll · F5 — theme · F6 — tuning panel · F7 — settings ·
+F10 — focus mode · F11 — full screen · Ctrl+W — close
+<h3>Touchpad</h3>
+Two fingers — smooth scroll · horizontal swipe — page turn (configurable) ·
+Ctrl + pinch — zoom · drag — pan
+<h3>PDF</h3>
+Wheel — scroll · Ctrl+wheel — zoom at cursor · 0 — fit width ·
+9 — fit page · +/− — zoom
+</div>"""
 
 
 FMT_COLOR = {k: SEMANTIC["dark"]["data." + k] for k in
@@ -630,9 +696,14 @@ class SettingsDialog(QDialog):
                     # значение хранится в itemData: перевод подписей не должен менять саму настройку
                     e = QComboBox()
                     for x in row[3]:
-                        label = str(x)
-                        e.addItem(label, "ru" if key == "language" and label == "Русский" else
-                                  "en" if key == "language" else x)
+                        if key == "language":
+                            data = "ru" if str(x) == "Русский" else "en"
+                            text = CHOICE_LABELS[data]
+                        elif isinstance(x, str):
+                            data, text = x, CHOICE_LABELS.get(x, x)
+                        else:
+                            data, text = x, str(x)
+                        e.addItem(text, data)
                     idx = e.findData(val)
                     if idx >= 0:
                         e.setCurrentIndex(idx)
@@ -657,7 +728,8 @@ class SettingsDialog(QDialog):
                     bv.addWidget(add); bv.addWidget(rem); bv.addStretch()
                     h.addWidget(lst); h.addWidget(bw)
                     def do_add(_=False, l=lst, k=key):
-                        d = QFileDialog.getExistingDirectory(self, "Папка")
+                        d = QFileDialog.getExistingDirectory(
+                            self, ui_text("Папка"), options=file_dialog_options())
                         if d:
                             l.addItem(d); self.set(k, [l.item(i).text() for i in range(l.count())])
                     def do_rem(_=False, l=lst, k=key):
@@ -749,7 +821,7 @@ class FilePropertiesDialog(QDialog):
                 pass
         row(form, "Размер в библиотеке", human(b.get("size") or 0))
         row(form, "Добавлен в библиотеку", stamp(b.get("added")))
-        row(form, "Статус", b.get("status"))
+        row(form, "Статус", status_label(b.get("status")))
         row(form, "Прогресс", f"{(b.get('progress') or 0) * 100:.1f}%")
         row(form, "Время чтения", hms(b.get("seconds") or 0))
         tabs.addTab(general, "Общие")
@@ -833,15 +905,18 @@ class InfoDialog(QDialog):
         self.f_ann = QLineEdit(b["annotation"] or "")
         self.f_ann.setPlaceholderText("Аннотация")
         form.addRow("Аннотация:", self.f_ann)
-        info = QLabel(f"<b>Формат:</b> {b['fmt'].upper()} · {human(b['size'])}<br>"
-                      f"<b>Прогресс:</b> {b['progress'] * 100:.1f}%<br>"
-                      f"<b>Чтение:</b> {hms(b['seconds'])}<br>"
-                      f"<b>Путь:</b> {b['path']}")
+        info = QLabel(f"{ui_text('<b>Формат:</b> ')}{b['fmt'].upper()} · {human(b['size'])}"
+                      f"{ui_text('<br><b>Прогресс:</b> ')}{b['progress'] * 100:.1f}"
+                      f"{ui_text('%<br><b>Чтение:</b> ')}{hms(b['seconds'])}"
+                      f"{ui_text('<br><b>Путь:</b> ')}{b['path']}")
         info.setWordWrap(True); lay.addWidget(info)
         row = QHBoxLayout()
-        self.status = QComboBox(); self.status.addItems(["new", "reading", "read", "planned"])
-        self.status.setCurrentText(b["status"])
-        self.status.currentTextChanged.connect(lambda v: lib.set_field(bid, status=v))
+        self.status = QComboBox()
+        for value in ("new", "reading", "read", "planned"):
+            self.status.addItem(status_label(value), value)
+        self.status.setCurrentIndex(max(0, self.status.findData(b["status"])))
+        self.status.currentIndexChanged.connect(
+            lambda _i: lib.set_field(bid, status=self.status.currentData()))
         self.fav = QCheckBox("Избранное"); self.fav.setChecked(bool(b["favorite"]))
         self.fav.toggled.connect(lambda v: lib.set_field(bid, favorite=int(v)))
         row.addWidget(QLabel("Статус:")); row.addWidget(self.status); row.addWidget(self.fav); row.addStretch()
@@ -905,7 +980,10 @@ class InfoDialog(QDialog):
             self.lib.tag_book(tid, self.bid, True)
 
     def pick_cover(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Обложка книги", "", "Изображения (*.png *.jpg *.jpeg *.webp)")
+        p, _ = QFileDialog.getOpenFileName(
+            self, ui_text("Обложка книги"), "",
+            ui_text("Изображения (*.png *.jpg *.jpeg *.webp)"),
+            options=file_dialog_options())
         if not p:
             return
         try:
@@ -1046,7 +1124,8 @@ class StatsDialog(QDialog):
         goal = self.goal.value() * 60
         extra = ""
         if goal:
-            extra = f" · {'цель выполнена' if secs >= goal else f'до цели {hms(goal - secs)}'}"
+            extra = (" · " + (ui_text("цель выполнена") if secs >= goal
+                               else ui_text("до цели ") + hms(goal - secs)))
         self.detail.setText(f"<b>{day}</b>: {hms(secs)}{extra}")
 
 
@@ -1110,15 +1189,16 @@ class OpdsDialog(QDialog):
             entries, nxt = Opds(cat["url"]).feed()
             self.entries.clear()
             for entry in entries:
-                label = entry["title"] or "(без названия)"
+                label = entry["title"] or ui_text("(без названия)")
                 if entry["author"]:
                     label += f" — {entry['author']}"
                 item = QListWidgetItem(label)
                 item.setData(Qt.UserRole, entry)
                 self.entries.addItem(item)
-            self.info.setText(f"Книг: {len(entries)}" + (" · есть следующая страница" if nxt else ""))
+            self.info.setText(f"{ui_text('Книг: ')}{len(entries)}"
+                              + (ui_text(" · есть следующая страница") if nxt else ""))
         except Exception as e:
-            self.info.setText(f"Ошибка каталога: {type(e).__name__}: {e}")
+            self.info.setText(f"{ui_text('Ошибка каталога: ')}{type(e).__name__}: {e}")
 
     def download(self):
         from urllib.parse import urlparse
@@ -1132,7 +1212,7 @@ class OpdsDialog(QDialog):
         if not href:
             href = next((v for k, v in links.items() if v), "")
         if not href:
-            self.info.setText("У книги нет ссылки на скачивание")
+            self.info.setText(ui_text("У книги нет ссылки на скачивание"))
             return
         name = Path(urlparse(href).path).name or "book.epub"
         if Path(name).suffix.lower() not in ALL_EXTS:
@@ -1141,9 +1221,9 @@ class OpdsDialog(QDialog):
         try:
             Opds(href).download(href, dest)
             self.win.import_path(str(dest))
-            self.info.setText(f"Скачано: {name}")
+            self.info.setText(f"{ui_text('Скачано: ')}{name}")
         except Exception as e:
-            self.info.setText(f"Ошибка скачивания: {type(e).__name__}: {e}")
+            self.info.setText(f"{ui_text('Ошибка скачивания: ')}{type(e).__name__}: {e}")
 
 
 class AllNotesDialog(QDialog):
@@ -1181,7 +1261,7 @@ class AllNotesDialog(QDialog):
             hay = f"{r['note'] or ''} {r['text'] or ''} {r['btitle'] or ''}".lower()
             if query and query not in hay:
                 continue
-            it = QListWidgetItem(f"{r['btitle'] or 'Без названия'}\n"
+            it = QListWidgetItem(f"{r['btitle'] or ui_text('Без названия')}\n"
                                  f"{(r['text'] or '')[:90]}\n{(r['note'] or '')[:120]}")
             it.setData(Qt.UserRole, dict(r))
             self.list.addItem(it)
@@ -1565,7 +1645,7 @@ class HomePage(QWidget):
             limit = goal * 60
             self.goal_bar.setRange(0, limit)
             self.goal_bar.setValue(min(int(secs), limit))
-            self.goal_label.setText(f"Цель на сегодня: {hms(int(secs))} / {hms(limit)}")
+            self.goal_label.setText(f"{ui_text('Цель на сегодня: ')}{hms(int(secs))} / {hms(limit)}")
             self.goal.show()
         else:
             self.goal_label.setText(ui_text("Цель чтения не задана — F7 → Сервисы"))
@@ -1682,7 +1762,8 @@ class SmartDialog(QDialog):
         for t in lib.tags():
             self.f_tag.addItem(t["name"], t["id"])
         self.f_fav = QCheckBox("Только избранное")
-        self.f_days = QSpinBox(); self.f_days.setRange(0, 3650); self.f_days.setSuffix(" дней")
+        self.f_days = QSpinBox(); self.f_days.setRange(0, 3650)
+        self.f_days.setSuffix(ui_text(" дней"))
         self.f_min = QDoubleSpinBox(); self.f_min.setRange(0, 1); self.f_min.setSingleStep(0.05)
         self.f_max = QDoubleSpinBox(); self.f_max.setRange(0, 1); self.f_max.setSingleStep(0.05)
         self.f_max.setValue(1)
@@ -1728,7 +1809,7 @@ class CommandPalette(QDialog):
         self._items = []
 
     def add(self, label, fn):
-        self._items.append((label, fn))
+        self._items.append((ui_text(label), fn))
 
     def fill(self, text=""):
         self.list.clear()
@@ -1790,7 +1871,8 @@ class BrowserTabs(QWidget):
         self._bar.setExpanding(False)
         self._bar.setUsesScrollButtons(True)
         self._bar.setElideMode(Qt.ElideRight)
-        self._bar.setTabsClosable(True)
+        # кнопки закрытия рисуем сами: встроенные приходят с англ. подсказкой Qt
+        self._bar.setTabsClosable(False)
         self._bar.setFixedHeight(32)
         self._bar.currentChanged.connect(self._on_current)
         self._bar.tabCloseRequested.connect(self.tabCloseRequested.emit)
@@ -1905,9 +1987,9 @@ class Win(QMainWindow):
         self._theme_timer.start(10 * 60 * 1000)
         self.lib = Library()
         if not self.lib.integrity_ok:
-            msg = "База данных была повреждена и пересоздана"
+            msg = ui_text("База данных была повреждена и пересоздана")
             if self.lib.integrity_backup:
-                msg += f". Копия: {self.lib.integrity_backup}"
+                msg += f"{ui_text('. Копия: ')}{self.lib.integrity_backup}"
             QTimer.singleShot(0, lambda: self.notify(msg))
         self.reader = None          # последняя активная книга
         self.readers = []           # все открытые книги (многодокументный режим)
@@ -1919,7 +2001,7 @@ class Win(QMainWindow):
         self._tab_history = []
         self._history_pos = 0
         self._history_lock = False
-        self.setWindowTitle(f"LightRead {VER} — библиотека")
+        self.setWindowTitle(f"LightRead {VER}{ui_text(' — библиотека')}")
         g = self.screen().availableGeometry()
         self.resize(min(1280, int(g.width() * 0.9)), min(840, int(g.height() * 0.9)))
         self.setAcceptDrops(True)
@@ -2012,7 +2094,8 @@ class Win(QMainWindow):
         if S.get("show_network"):
             h.addAction("Проверить обновления…", self.check_updates)
         h.addAction("О программе", lambda: QMessageBox.about(
-            self, "LightRead", f"<b>LightRead {VER}</b><br>Читалка на Qt6.<br>Данные: {DATA}"))
+            self, "LightRead",
+            f"<b>LightRead {VER}{ui_text('</b><br>Читалка на Qt6.<br>Данные: ')}{DATA}"))
 
         self.tree = QTreeWidget(); self.tree.setHeaderHidden(True); self.tree.setMinimumWidth(170)
         self.tree.setAccessibleName("Навигация по библиотеке")
@@ -2037,7 +2120,9 @@ class Win(QMainWindow):
         self.empty.setObjectName("EmptyState")
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setWordWrap(True)
-        self.empty.setText("Пока нет книг\n\nДобавьте файл через «Файл → Открыть файл…»\nили перетащите книгу прямо в окно")
+        self.empty.setText(f"{ui_text('Пока нет книг')}\n\n"
+                           f"{ui_text('Добавьте файл через «Файл → Открыть файл…»')}\n"
+                           f"{ui_text('или перетащите книгу прямо в окно')}")
         self.empty.hide()
         self.list.viewport().installEventFilter(self)
         self.sp = QSplitter(); self.sp.addWidget(self.tree); self.sp.addWidget(self.list)
@@ -2104,38 +2189,38 @@ class Win(QMainWindow):
             return it
 
         root = self.tree.invisibleRootItem()
-        node(root, f"Все книги ({self.lib.q('SELECT COUNT(*) c FROM books')[0]['c']})", None)
-        node(root, "Читаю", dict(kind="status", value="reading"))
-        node(root, "Прочитано", dict(kind="status", value="read"))
-        node(root, "Планирую", dict(kind="status", value="planned"))
-        node(root, "Непрочитанные", dict(kind="unread"))
-        node(root, "Избранное", dict(kind="fav"))
-        node(root, "Недавние", dict(kind="recent"))
+        node(root, f"{ui_text('Все книги')} ({self.lib.q('SELECT COUNT(*) c FROM books')[0]['c']})", None)
+        node(root, ui_text("Читаю"), dict(kind="status", value="reading"))
+        node(root, ui_text("Прочитано"), dict(kind="status", value="read"))
+        node(root, ui_text("Планирую"), dict(kind="status", value="planned"))
+        node(root, ui_text("Непрочитанные"), dict(kind="unread"))
+        node(root, ui_text("Избранное"), dict(kind="fav"))
+        node(root, ui_text("Недавние"), dict(kind="recent"))
         n_pres = self.lib.q("SELECT COUNT(*) c FROM books WHERE fmt IN (" +
                             ",".join("?" for _ in PRESENTATION_FMTS) + ")", PRESENTATION_FMTS)[0]["c"]
-        pn = node(root, f"Презентации ({n_pres})", dict(kind="presentations"))
+        pn = node(root, f"{ui_text('Презентации')} ({n_pres})", dict(kind="presentations"))
         present = self.lib.distinct("fmt")
         for f in [f for f in present if f in PRESENTATION_FMTS]:
             node(pn, f.upper(), dict(kind="fmt", value=f))
-        tn = node(root, "Метки", dict(kind="tags"))
+        tn = node(root, ui_text("Метки"), dict(kind="tags"))
         for t in self.lib.tags():
             node(tn, f"{t['name']} ({t['n']})", dict(kind="tag", value=t["id"]), t["name"])
-        cn = node(root, "Коллекции", dict(kind="colls"))
+        cn = node(root, ui_text("Коллекции"), dict(kind="colls"))
         for c in self.lib.colls():
             node(cn, c["name"], dict(kind="coll", value=c["id"], name=c["name"]))
-        mn = node(root, "Умные коллекции", dict(kind="smarts"))
+        mn = node(root, ui_text("Умные коллекции"), dict(kind="smarts"))
         for sm in S.get("smart", []):
             node(mn, sm["name"], dict(kind="smart", value=sm["name"]))
-        an = node(root, "Авторы", dict(kind="authors"))
+        an = node(root, ui_text("Авторы"), dict(kind="authors"))
         for a in self.lib.distinct("author"):
             node(an, a, dict(kind="author", value=a), a)
-        sn = node(root, "Серии", dict(kind="series"))
+        sn = node(root, ui_text("Серии"), dict(kind="series"))
         for s in self.lib.distinct("series"):
             node(sn, s, dict(kind="series", value=s), s)
-        fn = node(root, "Форматы", dict(kind="fmts"))
+        fn = node(root, ui_text("Форматы"), dict(kind="fmts"))
         for f in self.lib.distinct("fmt"):
             node(fn, f.upper(), dict(kind="fmt", value=f))
-        dn = node(root, "Папки", dict(kind="folders"))
+        dn = node(root, ui_text("Папки"), dict(kind="folders"))
         for d in self.lib.folders():
             node(dn, Path(d).name or d, dict(kind="folder", value=d), d)
         self.tree.collapseAll()
@@ -2226,18 +2311,18 @@ class Win(QMainWindow):
         if not rows:
             query = self.q.text().strip()
             if query:
-                self.empty.setText(f"Ничего не найдено по запросу\n«{query}»\n\n"
-                                   "Измените запрос или очистите поиск")
+                self.empty.setText(f"{ui_text('Ничего не найдено по запросу')}\n«{query}»\n\n"
+                                   f"{ui_text('Измените запрос или очистите поиск')}")
             elif self.flt and self.flt.get("kind") == "smart":
-                self.empty.setText("Под это правило пока нет книг\n\n"
-                                   "Измените условия умной коллекции")
+                self.empty.setText(f"{ui_text('Под это правило пока нет книг')}\n\n"
+                                   f"{ui_text('Измените условия умной коллекции')}")
             elif self.flt:
-                self.empty.setText("Здесь пока нет книг\n\n"
-                                   "Добавьте книги или выберите другой фильтр")
+                self.empty.setText(f"{ui_text('Здесь пока нет книг')}\n\n"
+                                   f"{ui_text('Добавьте книги или выберите другой фильтр')}")
             else:
-                self.empty.setText("Пока нет книг\n\n"
-                                   "Добавьте файл через «Файл → Открыть файл…»\n"
-                                   "или перетащите книгу прямо в окно")
+                self.empty.setText(f"{ui_text('Пока нет книг')}\n\n"
+                                   f"{ui_text('Добавьте файл через «Файл → Открыть файл…»')}\n"
+                                   f"{ui_text('или перетащите книгу прямо в окно')}")
         self.empty.setVisible(not rows)
         self.empty.resize(self.list.viewport().size())
         self.list.viewport().update()
@@ -2369,7 +2454,9 @@ class Win(QMainWindow):
 
     def folders(self):
         """Выбрать корневую папку: сканируется она и все вложенные папки."""
-        p = QFileDialog.getExistingDirectory(self, "Папка с книгами (сканировать со вложенными)")
+        p = QFileDialog.getExistingDirectory(
+            self, ui_text("Папка с книгами (сканировать со вложенными)"),
+            options=file_dialog_options())
         if not p:
             return
         S["folders"] = [p]
@@ -2379,7 +2466,8 @@ class Win(QMainWindow):
         self.scan()
 
     def add_folder(self):
-        p = QFileDialog.getExistingDirectory(self, "Добавить папку с книгами")
+        p = QFileDialog.getExistingDirectory(
+            self, ui_text("Добавить папку с книгами"), options=file_dialog_options())
         if not p:
             return
         if p not in S["folders"]:
@@ -2414,7 +2502,7 @@ class Win(QMainWindow):
     def scan_done(self, n):
         self.pb.hide()
         self.say(f"{ui_text('Сканирование завершено: +')}{n}", 5000)
-        self.notify(f"Сканирование завершено: +{n}")
+        self.notify(f"{ui_text('Сканирование завершено: +')}{n}")
         self.reload()
         self.fetch_covers()
 
@@ -2435,7 +2523,9 @@ class Win(QMainWindow):
     def open_file(self):
         extensions = " ".join(f"*{ext}" for ext in sorted(EXTS))
         ps, _ = QFileDialog.getOpenFileNames(
-            self, "Открыть книги", "", f"Книги ({extensions});;Все файлы (*)")
+            self, ui_text("Открыть книги"), "",
+            f"{ui_text('Книги (')}{extensions}{ui_text(');;Все файлы (*)')}",
+            options=file_dialog_options())
         for p in ps:
             self.import_path(p, open_it=True)
 
@@ -2563,7 +2653,7 @@ class Win(QMainWindow):
         edit = QLineEdit(); edit.setPlaceholderText("Фраза во всех книгах…")
         edit.setAccessibleName("Поисковая фраза")
         results = QListWidget(); results.setAccessibleName("Результаты поиска")
-        status = QLabel("Введите минимум 2 символа"); status.setObjectName("HomeSubtle")
+        status = QLabel(ui_text("Введите минимум 2 символа")); status.setObjectName("HomeSubtle")
         lay.addWidget(edit); lay.addWidget(results, 1); lay.addWidget(status)
 
         debounce = QTimer(panel); debounce.setSingleShot(True); debounce.setInterval(320)
@@ -2574,20 +2664,21 @@ class Win(QMainWindow):
                 it = QListWidgetItem(f"{title} {ui_text('· гл.')} {ch + 1}\n{snippet}")
                 it.setData(Qt.UserRole, (bid, ch, edit.text().strip()))
                 results.addItem(it)
-            status.setText(f"Найдено: {len(items)}" if edit.text().strip() else "Введите минимум 2 символа")
+            status.setText(f"{ui_text('Найдено: ')}{len(items)}" if edit.text().strip()
+                           else ui_text("Введите минимум 2 символа"))
 
         def start():
             query = edit.text().strip()
             if len(query) < 2:
-                results.clear(); status.setText("Введите минимум 2 символа")
+                results.clear(); status.setText(ui_text("Введите минимум 2 символа"))
                 return
             worker = getattr(self, "_gsearch_worker", None)
             if worker is not None and worker.isRunning():
-                status.setText("Ищу по всем книгам…")
+                status.setText(ui_text("Ищу по всем книгам…"))
                 return
             rows = [(r["id"], r["path"], r["title"] or ui_text("Без названия"))
                     for r in self.lib.q("SELECT id,path,title FROM books")]
-            status.setText("Ищу по всем книгам…")
+            status.setText(ui_text("Ищу по всем книгам…"))
             worker = _GlobalSearchWorker(query, rows, self)
             self._gsearch_worker = worker
             worker.done.connect(show)
@@ -2754,8 +2845,9 @@ class Win(QMainWindow):
             m.addAction("Свойства файла…", lambda: self.file_properties(bid))
         m.addSeparator()
         st = m.addMenu("Статус")
-        for s, t in [("new", "Не начата"), ("reading", "Читаю"), ("read", "Прочитано"), ("planned", "Планирую")]:
-            st.addAction(t, lambda ss=s: ([self.lib.set_field(i, status=ss) for i in ids], self.reload()))
+        for s in ("new", "reading", "read", "planned"):
+            st.addAction(status_label(s),
+                         lambda ss=s: ([self.lib.set_field(i, status=ss) for i in ids], self.reload()))
         if many:
             m.addAction("В избранное", lambda: ([self.lib.set_field(i, favorite=1) for i in ids], self.reload()))
         else:
@@ -2809,8 +2901,8 @@ class Win(QMainWindow):
         button = QToolButton()
         button.setText("×")
         button.setObjectName("TabClose")
-        button.setAccessibleName("Закрыть вкладку")
-        button.setToolTip("Закрыть вкладку")
+        button.setAccessibleName(ui_text("Закрыть вкладку"))
+        button.setToolTip(ui_text("Закрыть вкладку"))
         button.setCursor(Qt.ArrowCursor)
         button.clicked.connect(lambda _=False, w=widget: callback(w))
         return button
@@ -2873,6 +2965,8 @@ class Win(QMainWindow):
             apply_theme(S["theme"], force=True)
             for top in QApplication.topLevelWidgets():
                 apply_language(top)
+            for r in self.readers:
+                r.retranslate()
             self.set_view(S["view"]); self.reload()
 
         self.open_dialog_tab(d, "Настройки", accepted)
@@ -2893,9 +2987,13 @@ class Win(QMainWindow):
         worker.start()
 
     def _git_update_done(self, status, message, quiet=False):
+        # «Не удалось обновить: …» приходит с хвостом stderr — переводим только префикс
+        prefix = "Не удалось обновить: "
+        text = (ui_text(prefix) + message[len(prefix):]
+                if message.startswith(prefix) else ui_text(message))
         if status == "updated":
             answer = QMessageBox.question(
-                self, ui_text("Обновление"), f"{message}\n\n{ui_text('Перезапустить приложение?')}",
+                self, ui_text("Обновление"), f"{text}\n\n{ui_text('Перезапустить приложение?')}",
                 QMessageBox.Yes | QMessageBox.No)
             if answer == QMessageBox.Yes:
                 from PySide6.QtCore import QProcess
@@ -2903,7 +3001,7 @@ class Win(QMainWindow):
                 QTimer.singleShot(200, lambda: (
                     QProcess.startDetached(sys.executable, [script]), QApplication.quit()))
         elif not quiet:
-            self.say(message, 5000)
+            self.say(text, 5000)
 
     def check_updates(self, quiet=False):
         if not S.get("update_url"):
@@ -2927,7 +3025,7 @@ class Win(QMainWindow):
             if ver:
                 self.say(f"{ui_text('Доступна версия ')}{ver}", 5000)
             return
-        text = f"Доступна версия: {ver}"
+        text = f"{ui_text('Доступна версия: ')}{ver}"
         if info.get("url"):
             text += f"\n\n{info['url']}"
         if info.get("notes"):
@@ -2976,7 +3074,9 @@ class Win(QMainWindow):
             self.say(f"{ui_text('Ошибка синхронизации: ')}{type(e).__name__}", 5000)
 
     def backup(self):
-        p, _ = QFileDialog.getSaveFileName(self, "Резервная копия", "lightread-backup.zip", "ZIP (*.zip)")
+        p, _ = QFileDialog.getSaveFileName(
+            self, ui_text("Резервная копия"), "lightread-backup.zip", "ZIP (*.zip)",
+            options=file_dialog_options())
         if not p:
             return
         self.lib.c.commit()
@@ -2989,7 +3089,9 @@ class Win(QMainWindow):
         QMessageBox.information(self, "Готово", "Копия сохранена.")
 
     def restore(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Восстановить", "", "ZIP (*.zip)")
+        p, _ = QFileDialog.getOpenFileName(
+            self, ui_text("Восстановить"), "", "ZIP (*.zip)",
+            options=file_dialog_options())
         if not p:
             return
         with zipfile.ZipFile(p) as z:
@@ -3001,29 +3103,7 @@ class Win(QMainWindow):
         d.setWindowTitle("Горячие клавиши")
         d.setAccessibleName("Горячие клавиши")
         lay = QVBoxLayout(d)
-        label = QLabel("""
-<div style="line-height:150%">
-<h3>Общее</h3>
-F1 — справка · Ctrl+K — команды · Ctrl+1…9 — вкладка · Ctrl+Tab — следующая вкладка ·
-Ctrl+Shift+T — вернуть вкладку · Alt+←/→ — история вкладок ·
-Средняя кнопка по вкладке — закрыть · двойной клик по пустому месту — главная
-<h3>Библиотека</h3>
-Ctrl+O — открыть · F5 — сканировать · Ctrl+L / Ctrl+F — поиск · Ctrl+Shift+F — поиск по всем книгам · Ctrl+Shift+R — случайная книга · Ctrl+P — печать · Ctrl+D — вид ·
-F9 — дерево библиотеки · Alt+Enter — свойства файла
-<h3>Чтение</h3>
-Space / PgDn — вперёд · PgUp — назад · Home / End — начало / конец текста ·
-Ctrl+Home / Ctrl+End — первая / последняя глава · Ctrl+←/→ — глава ·
-Ctrl+G — к странице · Ctrl+Shift+C — копировать выделение · Ctrl+F — поиск ·
-F4 — содержание · Ctrl+B — закладка · Ctrl+N — заметки · Ctrl+T — озвучка ·
-Ctrl+R — автопрокрутка · F5 — тема · F6 — панель настройки · F7 — настройки ·
-F10 — режим фокуса · F11 — полный экран · Ctrl+W — закрыть
-<h3>Тачпад</h3>
-Два пальца — плавная прокрутка · горизонтальный свайп — листание (настраивается) ·
-Ctrl + сведение — зум · перетаскивание — панорама
-<h3>PDF</h3>
-Колесо — прокрутка · Ctrl+колесо — зум под курсором · 0 — по ширине ·
-9 — по странице · +/− — масштаб
-</div>""")
+        label = QLabel(HOTKEYS_EN if S.get("language") == "en" else HOTKEYS_RU)
         label.setObjectName("ShortcutSheet")
         label.setWordWrap(True)
         label.setMaximumWidth(900)

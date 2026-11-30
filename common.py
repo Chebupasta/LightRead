@@ -248,11 +248,13 @@ def theme(name=None):
 
 def human(n):
     n = float(n or 0)
-    for u in ("Б", "КБ", "МБ", "ГБ"):
+    en = S.get("language", "ru") == "en"
+    units = ("B", "KB", "MB", "GB") if en else ("Б", "КБ", "МБ", "ГБ")
+    for u in units:
         if n < 1024:
-            return f"{n:.0f} {u}" if u == "Б" else f"{n:.1f} {u}"
+            return f"{n:.0f} {u}" if u in ("Б", "B") else f"{n:.1f} {u}"
         n /= 1024
-    return f"{n:.1f} ТБ"
+    return f"{n:.1f} {'TB' if en else 'ТБ'}"
 
 
 def hms(sec):

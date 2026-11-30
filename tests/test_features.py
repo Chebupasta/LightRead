@@ -1033,6 +1033,45 @@ class TestHomeAndTabs(unittest.TestCase):
             i18n.apply_language(self.win)
         self.assertIn("Файл", menu_titles())
 
+    def test_generated_titles_and_user_data(self):
+        old = common.S["language"]
+        try:
+            common.S["language"] = "en"
+            self.assertEqual(i18n.ui_text("Часть 2"), "Part 2")
+            self.assertEqual(i18n.ui_text("Слайд 7"), "Slide 7")
+            self.assertEqual(i18n.ui_text("Копировать  (Ctrl+C)"), "Copy  (Ctrl+C)")
+            common.S["language"] = "ru"
+            self.assertEqual(i18n.ui_text("Part 2"), "Часть 2")
+            self.assertEqual(i18n.ui_text("Slide 7"), "Слайд 7")
+            self.assertEqual(i18n.ui_text("Моя книга"), "Моя книга")
+        finally:
+            common.S["language"] = old
+
+    def test_qt_standard_texts_follow_language(self):
+        from PySide6.QtWidgets import QDialogButtonBox, QLineEdit, QTextEdit
+        old = common.S["language"]
+        try:
+            common.S["language"] = "en"
+            i18n.apply_language(self.win)
+            bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+            self.assertEqual(bb.button(QDialogButtonBox.Cancel).text().replace("&", ""), "Cancel")
+            editor = QTextEdit()
+            editor.setPlaceholderText("Текст заметки…")
+            i18n.apply_language(editor)
+            self.assertEqual(editor.placeholderText(), "Note text…")
+            common.S["language"] = "ru"
+            i18n.apply_language(self.win)
+            bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+            self.assertNotEqual(bb.button(QDialogButtonBox.Cancel).text().replace("&", ""), "Cancel")
+            edit = QLineEdit()
+            menu = edit.createStandardContextMenu()
+            self.assertNotIn("Cut", [a.text().split("\t")[0] for a in menu.actions()])
+            i18n.apply_language(editor)
+            self.assertEqual(editor.placeholderText(), "Текст заметки…")
+        finally:
+            common.S["language"] = old
+            i18n.apply_language(self.win)
+
     def test_auto_theme(self):
         with settings(auto_theme=True, theme_day_start=0, theme_night_start=0):
             self.win.apply_auto_theme()

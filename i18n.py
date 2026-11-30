@@ -1,9 +1,12 @@
 """Перевод интерфейса RU/EN без изменения пользовательских данных."""
+import re
 from PySide6.QtWidgets import (QWidget, QLabel, QPushButton, QToolButton, QCheckBox,
-                               QComboBox, QTabWidget, QMenu, QToolBar, QGroupBox, QLineEdit, QTabBar)
+                               QComboBox, QTabWidget, QMenu, QToolBar, QGroupBox, QLineEdit, QTabBar,
+                               QAbstractSpinBox, QAbstractButton, QTextEdit, QPlainTextEdit)
 from PySide6.QtGui import QAction
-from PySide6.QtCore import QObject, QEvent
-from PySide6.QtWidgets import QApplication, QDialog, QMenuBar
+from PySide6.QtCore import (QObject, QEvent, QTimer, QTranslator, QLibraryInfo,
+                            QLocale)
+from PySide6.QtWidgets import QApplication, QDialog, QMenuBar, QFileDialog
 
 from common import S
 
@@ -115,7 +118,8 @@ T = {
     "О книге": "About book", "Сведения о книге": "Book details", "Аннотация": "Annotation",
     "Аннотация:": "Annotation:", "Новая метка…": "New tag…",
     "Загрузить свою обложку…": "Upload custom cover…", "Сохранить": "Save",
-    "Метка": "Tag", "Название метки:": "Tag name:", "Обложка книги": "Book cover",
+    "Метка": "Tag", "Название метки": "Tag name", "Название метки:": "Tag name:",
+    "Обложка книги": "Book cover",
     "Изображения (*.png *.jpg *.jpeg *.webp)": "Images (*.png *.jpg *.jpeg *.webp)",
     "Статистика чтения": "Reading statistics", "Нажми на день, чтобы увидеть детали": "Click a day for details",
     "OPDS-каталоги": "OPDS catalogs", "Каталоги OPDS": "OPDS catalogs",
@@ -234,17 +238,160 @@ T = {
     "Автор: ": "Author: ", "Серия: ": "Series: ", "Формат: ": "Format: ",
     "Прогресс: ": "Progress: ", "Время чтения: ": "Reading time: ", "Файл: ": "File: ",
     "· гл.": "· ch.", "  гл.": "  ch.", "Часть ": "Part ",
+    # --- подписи форм (с двоеточием) ---
+    "Название:": "Title:", "Автор:": "Author:", "Серия:": "Series:",
+    "Номер в серии:": "Series number:", "Язык:": "Language:", "Жанры:": "Genres:",
+    "Статус:": "Status:", "Метка:": "Tag:", "Избранное:": "Favorites:",
+    "Добавлено за:": "Added within:", "Прогресс от:": "Progress from:",
+    "Прогресс до:": "Progress to:", "Формат:": "Format:", "Авторы:": "Authors:",
+    "Заголовок:": "Title:", "Время чтения:": "Reading time:",
+    "Добавлен в библиотеку:": "Added to library:", "Идентификатор:": "Identifier:",
+    "Изменён:": "Modified:", "Имя файла:": "File name:", "Открыт для записи:": "Writable:",
+    "Папка:": "Folder:", "Последний доступ:": "Last accessed:", "Прогресс:": "Progress:",
+    "Путь:": "Path:", "Размер в библиотеке:": "Size in library:",
+    "Размер на диске:": "Size on disk:", "Создан:": "Created:",
+    "Файл на диске:": "File on disk:", "Метаданные:": "Metadata:",
+    "Недоступен": "Unavailable",
+    # --- варианты выбора ---
+    "По левому краю": "Left", "Страницами": "Paged", "Прокрутка": "Scroll",
+    "Вручную": "Custom", "Индиго": "Indigo", "Бирюзовый": "Teal",
+    "Фиолетовый": "Violet", "Янтарный": "Amber", "Английский": "English",
+    # --- пустые состояния и подписи без многоточия ---
+    "Пока нет книг": "No books yet",
+    "Добавьте файл через «Файл → Открыть файл…»": "Add a file via File → Open file…",
+    "Ничего не найдено по запросу": "Nothing found for the query",
+    "Измените запрос или очистите поиск": "Change the query or clear the search",
+    "Под это правило пока нет книг": "No books match this rule yet",
+    "Измените условия умной коллекции": "Change the smart collection conditions",
+    "Здесь пока нет книг": "No books here yet",
+    "Добавьте книги или выберите другой фильтр": "Add books or choose another filter",
+    "Всю книгу": "Whole book", "Текущую страницу/главу": "Current page/chapter",
+    "Выбрать папку библиотеки": "Choose library folder", "Добавить папку": "Add folder",
+    "Искать по всем книгам": "Search all books",
+    "Обновить из репозитория": "Update from repository",
+    "Восстановить из копии": "Restore from backup",
+    "Ничего не найдено": "Nothing found",
+    "Плавающее": "Floating", "Прокрутить влево": "Scroll left",
+    "Прокрутить вправо": "Scroll right",
+    "Начало": "Beginning", "Примечания": "Notes", "Комментарии": "Comments",
+    "Заметки: ": "Notes: ", "Оглавление: ": "Contents: ",
+    # --- ошибки форматов ---
+    "EPUB без spine": "EPUB has no spine",
+    "В ZIP нет .fb2": "No .fb2 in the ZIP",
+    "Не MOBI": "Not MOBI",
+    "HUFF/CDIC (AZW3): установите пакет 'mobi' (pip install mobi)":
+        "HUFF/CDIC (AZW3): install the 'mobi' package (pip install mobi)",
+    "Сжатие ": "Compression ", " не поддержано (возможно DRM)": " is not supported (possibly DRM)",
+    "DOC: не удалось извлечь текст. Установите LibreOffice/antiword или пересохраните файл в .docx":
+        "DOC: could not extract text. Install LibreOffice/antiword or save the file as .docx",
+    "Для .CHM нужен 7z (p7zip-full)": "7z (p7zip-full) is required for .CHM",
+    "В архиве нет изображений": "No images in the archive",
+    "PDF не открыт (повреждён или защищён паролем)":
+        "PDF could not be opened (damaged or password-protected)",
+    "Для DJVU нужен DjVuLibre (ddjvu)": "DjVuLibre (ddjvu) is required for DJVU",
+    "Файл не найден": "File not found",
+    "Формат ": "Format ", " не поддержан": " is not supported",
+    "PPT/PPS: не удалось извлечь текст. Установите PowerPoint/LibreOffice или пересохраните файл в .pptx":
+        "PPT/PPS: could not extract text. Install PowerPoint/LibreOffice or save the file as .pptx",
+    "CHM: нужен 7-Zip (на Windows достаточно штатного hh.exe)":
+        "CHM: 7-Zip is required (Windows' built-in hh.exe is enough)",
+    "CHM: не найдено HTML-содержимое": "CHM: no HTML content found",
+    "DOC: не удалось извлечь текст. Установите Word/LibreOffice/antiword или пересохраните файл в .docx":
+        "DOC: could not extract text. Install Word/LibreOffice/antiword or save the file as .docx",
+    "CBR/CB7/CBT: нужен 7-Zip": "CBR/CB7/CBT: 7-Zip is required",
+    "FB3: не найдено тело книги": "FB3: book body not found",
+    "Архив: нужен 7-Zip (или UnRAR)": "Archive: 7-Zip (or UnRAR) is required",
+    "В архиве не найдено книг": "No books found in the archive",
+    "Пока нет книг\n\nДобавьте файл через «Файл → Открыть файл…»\n"
+    "или перетащите книгу прямо в окно":
+        "No books yet\n\nAdd a file via File → Open file…\nor drag a book into the window",
 }
 
 
+_T_REV = {}
+for _ru, _en in T.items():
+    _T_REV.setdefault(_en, _ru)
+
+# «Подпись  (Ctrl+X)»: подсказка = переведённая подпись + сочетание клавиш.
+_SUFFIX = re.compile(r"^(.*?)(  \([^)]*\))$", re.S)
+_PART_RU = re.compile(r"^Часть (\d+)$")
+_PART_EN = re.compile(r"^Part (\d+)$")
+_NUM_RU = re.compile(r"^(Глава|Раздел|Слайд) (\d+)$")
+_NUM_EN = re.compile(r"^(Chapter|Section|Slide) (\d+)$")
+_NUM_MAP = {"Глава": "Chapter", "Раздел": "Section", "Слайд": "Slide"}
+_NUM_REV = {v: k for k, v in _NUM_MAP.items()}
+
+
+def _lookup(text):
+    """Перевод строки с учётом подсказок, многоточий и авто-глав «Часть N»."""
+    if not isinstance(text, str) or not text:
+        return text
+    if text in T:
+        return T[text]
+    if text.endswith(" — библиотека"):
+        return text[:-len(" — библиотека")] + " — library"
+    m = _SUFFIX.match(text)
+    if m and m.group(1) in T:
+        return T[m.group(1)] + m.group(2)
+    m = _PART_RU.match(text)
+    if m:
+        return f"Part {m.group(1)}"
+    m = _NUM_RU.match(text)
+    if m:
+        return f"{_NUM_MAP[m.group(1)]} {m.group(2)}"
+    if text.endswith("…"):
+        base = text[:-1].rstrip()
+        if base in T:
+            return T[base] + "…"
+    elif text + "…" in T:
+        return T[text + "…"]
+    return text
+
+
+def _reverse(text):
+    """Обратный перевод: показанная английская строка -> каноническая русская."""
+    if not isinstance(text, str) or not text:
+        return text
+    if text in _T_REV:
+        return _T_REV[text]
+    if text.endswith(" — library"):
+        return text[:-len(" — library")] + " — библиотека"
+    m = _SUFFIX.match(text)
+    if m and m.group(1) in _T_REV:
+        return _T_REV[m.group(1)] + m.group(2)
+    m = _PART_EN.match(text)
+    if m:
+        return f"Часть {m.group(1)}"
+    m = _NUM_EN.match(text)
+    if m:
+        return f"{_NUM_REV[m.group(1)]} {m.group(2)}"
+    if text.endswith("…"):
+        base = text[:-1].rstrip()
+        if base in _T_REV:
+            return _T_REV[base] + "…"
+    elif text + "…" in _T_REV:
+        return _T_REV[text + "…"]
+    return text
+
+
+def _canonical(text):
+    """Если текст уже показан по-английски, вернуть исходную русскую строку."""
+    return _reverse(text)
+
+
 def ui_text(text):
-    return text if S.get("language", "ru") == "ru" else T.get(text, text)
+    if S.get("language", "ru") == "ru":
+        # авто-главы могут быть созданы в английском режиме — возвращаем канон
+        if isinstance(text, str) and (_PART_EN.match(text) or _NUM_EN.match(text)):
+            return _reverse(text)
+        return text
+    return _lookup(text)
 
 
 def _translate(obj, getter, setter, prop="_lr_text"):
     original = obj.property(prop)
     if original is None:
-        original = getter()
+        original = _canonical(getter())
         obj.setProperty(prop, original)
     if not isinstance(original, str):
         return
@@ -252,7 +399,7 @@ def _translate(obj, getter, setter, prop="_lr_text"):
     blocked = obj.signalsBlocked()
     obj.blockSignals(True)
     try:
-        setter(original if S.get("language", "ru") == "ru" else T.get(original, original))
+        setter(original if S.get("language", "ru") == "ru" else _lookup(original))
     finally:
         obj.blockSignals(blocked)
 
@@ -271,6 +418,94 @@ class _DialogLanguageFilter(QObject):
 _lang_filter = None
 
 
+_qt_translator = None
+_qt_overlay = None
+_qt_translator_lang = None
+
+# Строки, которые на Windows приходят из темы платформы мимо qtbase_ru.
+_QT_EXTRA_RU = {
+    "&Look in:": "&Папка:", "Look in:": "Папка:",
+    "Files of &type:": "Тип файлов:", "Files of type:": "Тип файлов:",
+    "File &name:": "&Имя файла:", "File name:": "Имя файла:",
+    "&Open": "&Открыть", "Open": "Открыть",
+    "&Cancel": "&Отмена", "Cancel": "Отмена",
+}
+
+
+class _ExtraQtTranslator(QTranslator):
+    """Переводит оставшиеся английские строки Qt, которых нет в qtbase_ru."""
+
+    def translate(self, context, source, disambiguation=None, n=-1):
+        # None (а не "") означает «перевода нет» и Qt идёт к следующему словарю
+        return _QT_EXTRA_RU.get(source)
+
+
+def install_qt_translator():
+    """Подключаем штатный перевод Qt (кнопки диалогов, контекстные меню, файловый диалог)."""
+    global _qt_translator, _qt_overlay, _qt_translator_lang
+    app = QApplication.instance()
+    if app is None:
+        return
+    lang = S.get("language", "ru")
+    if _qt_translator_lang == lang:
+        return
+    for tr in (_qt_overlay, _qt_translator):
+        if tr is not None:
+            app.removeTranslator(tr)
+    _qt_overlay = _qt_translator = None
+    if lang == "ru":
+        tr = QTranslator(app)
+        path = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        if tr.load("qtbase_ru", path):
+            app.installTranslator(tr)
+            _qt_translator = tr
+        overlay = _ExtraQtTranslator(app)
+        app.installTranslator(overlay)
+        _qt_overlay = overlay
+    _qt_translator_lang = lang
+
+
+def file_dialog_options():
+    """Родной диалог ОС — только если язык ОС совпадает с языком интерфейса."""
+    os_lang = QLocale.system().language()
+    lang = S.get("language", "ru")
+    if (lang == "ru" and os_lang == QLocale.Language.Russian) or \
+       (lang == "en" and os_lang == QLocale.Language.English):
+        return QFileDialog.Options(0)
+    return QFileDialog.DontUseNativeDialog
+
+
+def _translate_tab_buttons(bar):
+    try:
+        for button in bar.findChildren(QAbstractButton):
+            name = button.objectName()
+            if name == "ScrollLeftButton":
+                button.setAccessibleName(ui_text("Прокрутить влево"))
+                continue
+            if name == "ScrollRightButton":
+                button.setAccessibleName(ui_text("Прокрутить вправо"))
+                continue
+            button.setToolTip(ui_text("Закрыть вкладку"))
+            button.setAccessibleName(ui_text("Закрыть вкладку"))
+    except RuntimeError:
+        pass
+
+
+def _translate_internal_buttons(root):
+    """Служебные кнопки Qt (отделение/закрытие панели) тоже имеют подписи."""
+    try:
+        for button in root.findChildren(QAbstractButton):
+            name = button.objectName()
+            if name == "qt_dockwidget_floatbutton":
+                button.setAccessibleName(ui_text("Плавающее"))
+                button.setToolTip(ui_text("Плавающее"))
+            elif name == "qt_dockwidget_closebutton":
+                button.setAccessibleName(ui_text("Закрыть"))
+                button.setToolTip(ui_text("Закрыть"))
+    except RuntimeError:
+        pass
+
+
 def _ensure_filter():
     global _lang_filter
     app = QApplication.instance()
@@ -283,32 +518,38 @@ def apply_language(root):
     """Применить выбранный язык ко всем найденным строкам интерфейса."""
     if root is None:
         return
+    install_qt_translator()
     _ensure_filter()
     widgets = [root] + list(root.findChildren(QWidget))
     ru = S.get("language", "ru") == "ru"
     for w in widgets:
         if isinstance(w, QLabel) or isinstance(w, (QPushButton, QToolButton, QCheckBox, QGroupBox)):
             _translate(w, w.text, w.setText)
-        if isinstance(w, QLineEdit):
+        if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit)):
             _translate(w, w.placeholderText, w.setPlaceholderText, "_lr_placeholder")
         _translate(w, w.windowTitle, w.setWindowTitle, "_lr_window_title")
         _translate(w, w.toolTip, w.setToolTip, "_lr_tip")
+        if w.accessibleName():
+            _translate(w, w.accessibleName, w.setAccessibleName, "_lr_accessible")
+        if isinstance(w, QAbstractSpinBox):
+            _translate(w, w.suffix, w.setSuffix, "_lr_suffix")
+            _translate(w, w.prefix, w.setPrefix, "_lr_prefix")
         if isinstance(w, QComboBox) and not w.isEditable():
             original = w.property("_lr_items")
             if original is None:
-                original = [w.itemText(i) for i in range(w.count())]
+                original = [_canonical(w.itemText(i)) for i in range(w.count())]
                 w.setProperty("_lr_items", original)
             blocked = w.signalsBlocked(); w.blockSignals(True)
             try:
                 for i, text in enumerate(original):
-                    w.setItemText(i, text if ru else T.get(text, text))
+                    w.setItemText(i, text if ru else _lookup(text))
             finally:
                 w.blockSignals(blocked)
         if isinstance(w, QTabWidget):
             original = w.property("_lr_tabs")
             if original is None or len(original) != w.count():
                 original = list(original or [])
-                original = [original[i] if i < len(original) else w.tabText(i)
+                original = [original[i] if i < len(original) else _canonical(w.tabText(i))
                             for i in range(w.count())]
                 w.setProperty("_lr_tabs", original)
             blocked = w.signalsBlocked(); w.blockSignals(True)
@@ -317,22 +558,25 @@ def apply_language(root):
                     tab_widget = w.widget(i)
                     canonical = tab_widget.property("_lr_tab_title") if tab_widget is not None else None
                     text = canonical if canonical is not None else original[i]
-                    w.setTabText(i, text if ru else T.get(text, text))
+                    w.setTabText(i, text if ru else _lookup(text))
             finally:
                 w.blockSignals(blocked)
         elif isinstance(w, QTabBar):
             original = w.property("_lr_tabs")
             if original is None or len(original) != w.count():
                 original = list(original or [])
-                original = [original[i] if i < len(original) else w.tabText(i)
+                original = [original[i] if i < len(original) else _canonical(w.tabText(i))
                             for i in range(w.count())]
                 w.setProperty("_lr_tabs", original)
             blocked = w.signalsBlocked(); w.blockSignals(True)
             try:
                 for i, text in enumerate(original):
-                    w.setTabText(i, text if ru else T.get(text, text))
+                    w.setTabText(i, text if ru else _lookup(text))
             finally:
                 w.blockSignals(blocked)
+            # встроенные кнопки закрытия QTabBar приходят с английской подсказкой Qt
+            _translate_tab_buttons(w)
+            QTimer.singleShot(0, lambda bar=w: _translate_tab_buttons(bar))
     # у QMenu текст пункта в менюбаре привязан к заголовку меню — переводим его явно
     bars = root.findChildren(QMenuBar)
     if isinstance(root, QMenuBar):
@@ -354,3 +598,4 @@ def apply_language(root):
         _translate(action, action.toolTip, action.setToolTip, "_lr_tip")
     for menu in root.findChildren(QMenu):
         _translate(menu, menu.title, menu.setTitle, "_lr_menu_title")
+    _translate_internal_buttons(root)

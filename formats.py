@@ -330,7 +330,7 @@ def split_html(h, anchors, headings, limit=180000):
     for k in range(len(cuts) - 1):
         a, b = cuts[k], cuts[k + 1]
         seg = h[a:b]
-        title = next((t for l, pos, t in headings if a <= pos < b and t), f"{ui_text('Часть ')}{k + 1}")
+        title = next((t for l, pos, t in headings if a <= pos < b and t), f"Часть {k + 1}")
         parts.append((title, seg, {n: v - a for n, v in anchors.items() if a <= v < b}))
         heads += [(l, pos - a, t) for l, pos, t in headings if a <= pos < b]
     return parts, heads
@@ -340,6 +340,30 @@ def html_headings(h):
     """Заголовки из уже готового HTML: (уровень, позиция в HTML, название)."""
     return [(int(m.group(1)), m.start(), plain(m.group(2)).strip())
             for m in re.finditer(r"<h([1-6])[^>]*>(.*?)</h\1>", h, re.I | re.S)]
+
+
+_AUTO_HEADING = re.compile(r"^(Часть|Глава|Раздел|Слайд) \d+$")
+_AUTO_H1 = re.compile(r'<h1 class="lr-auto-heading">([^<]*)</h1>')
+_AUTO_NOTES = '<i class="lr-auto-notes">'
+
+
+def h1_html(title):
+    """Заголовок слайда; авто-заголовки помечаем для перевода при показе."""
+    if _AUTO_HEADING.match(title or ""):
+        return f'<h1 class="lr-auto-heading">{html.escape(title)}</h1>'
+    return f"<h1>{html.escape(title or '')}</h1>"
+
+
+def localize_html(h):
+    """Переводим только сгенерированные подписи, текст книги не трогаем."""
+    if not h:
+        return h
+    if "lr-auto-heading" in h:
+        h = _AUTO_H1.sub(
+            lambda m: f'<h1 class="lr-auto-heading">{ui_text(m.group(1))}</h1>', h)
+    if _AUTO_NOTES in h:
+        h = h.replace(_AUTO_NOTES + "Заметки: ", _AUTO_NOTES + ui_text("Заметки: "))
+    return h
 
 
 def toc_from_headings(h, heads, limit=180000):
@@ -365,7 +389,8 @@ class Parts(Source):
         self.parts = []
     def chapter(self, i):
         t, h, a = self.parts[i]
-        return Chapter(t, h, a)
+        # сгенерированные заголовки переводим во время показа, книга остаётся как есть
+        return Chapter(t, localize_html(h), a)
     def finalize(self, toc_from_headings=True):
         self.count = len(self.parts)
         if toc_from_headings and not self.toc:
@@ -459,10 +484,10 @@ class Txt(Parts):
             while p < len(txt):
                 e = txt.find("\n\n", p + 18000)
                 e = len(txt) if e < 0 else e
-                chunks.append((p, f"{ui_text('Часть ')}{n}")); p = e; n += 1
+                chunks.append((p, f"Часть {n}")); p = e; n += 1
         for idx, (s, title) in enumerate(chunks):
             e = chunks[idx + 1][0] if idx + 1 < len(chunks) else len(txt)
-            self.parts.append((title[:90] or f"{ui_text('Часть ')}{idx + 1}", text_to_html(txt[s:e]), {}))
+            self.parts.append((title[:90] or f"Часть {idx + 1}", text_to_html(txt[s:e]), {}))
         self.finalize()
 
 
@@ -603,7 +628,7 @@ class Epub(Source):
                       ("html" in man[i][1] or man[i][0].lower().endswith((".html", ".htm", ".xhtml")))]
         self.count = len(self.spine)
         if not self.count:
-            raise FormatError("EPUB без spine")
+            raise FormatError(ui_text("EPUB без spine"))
         m, cover_id = self.meta, None
         if md is not None:
             for el in md:
@@ -768,7 +793,7 @@ def _fb2_bytes(path):
         with zipfile.ZipFile(path) as z:
             n = next((n for n in z.namelist() if n.lower().endswith(".fb2")), None)
             if not n:
-                raise FormatError("В ZIP нет .fb2")
+                raise FormatError(ui_text("В ZIP нет .fb2"))
             data = z.read(n)
     else:
         data = Path(path).read_bytes()
@@ -974,7 +999,7 @@ class Mobi(Parts):
         self.recs = [data[offs[i]:offs[i + 1]] for i in range(nrec)]
         r0 = self.recs[0]
         if r0[16:20] != b"MOBI":
-            raise FormatError("Не MOBI")
+            raise FormatError(ui_text("Не MOBI"))
         comp = struct.unpack_from(">H", r0, 0)[0]
         tlen = struct.unpack_from(">I", r0, 4)[0]
         ntext = struct.unpack_from(">H", r0, 8)[0]
@@ -983,9 +1008,10 @@ class Mobi(Parts):
         first_img = struct.unpack_from(">I", r0, 0x6C)[0]
         exth = struct.unpack_from(">I", r0, 0x80)[0]
         if comp == 17480:
-            raise FormatError("HUFF/CDIC (AZW3): установите пакет 'mobi' (pip install mobi)")
+            raise FormatError(ui_text("HUFF/CDIC (AZW3): установите пакет 'mobi' (pip install mobi)"))
         if comp not in (1, 2):
-            raise FormatError(f"Сжатие {comp} не поддержано (возможно DRM)")
+            raise FormatError(f"{ui_text('Сжатие ')}{comp}"
+                              f"{ui_text(' не поддержано (возможно DRM)')}")
         cp = "utf-8" if enc == 65001 else "cp1252"
         raw = b"".join(palmdoc(self.recs[i]) if comp == 2 else self.recs[i] for i in range(1, ntext + 1))[:tlen]
         text = raw.decode(cp, "replace")
@@ -1559,8 +1585,9 @@ class Doc(Txt):
         if not txt.strip():
             txt = _fx.legacy_office_text(path)
         if not txt.strip():
-            raise FormatError("DOC: не удалось извлечь текст. Установите LibreOffice/antiword "
-                              "или пересохраните файл в .docx")
+            raise FormatError(ui_text(
+                "DOC: не удалось извлечь текст. Установите LibreOffice/antiword "
+                "или пересохраните файл в .docx"))
         super().__init__(path, txt)
 
 
@@ -1569,7 +1596,7 @@ class Chm(Parts):
         super().__init__()
         exe = shutil.which("7z") or shutil.which("7za") or shutil.which("7zr")
         if not exe:
-            raise FormatError("Для .CHM нужен 7z (p7zip-full)")
+            raise FormatError(ui_text("Для .CHM нужен 7z (p7zip-full)"))
         self.tmp = CACHE / ("chm_" + re.sub(r"\W", "_", Path(path).stem)[:40])
         if not self.tmp.exists():
             self.tmp.mkdir(parents=True, exist_ok=True)
@@ -1616,7 +1643,7 @@ class Cbz(Parts):
                        if n.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"))),
                       key=_natural_key)
         if not imgs:
-            raise FormatError("В архиве нет изображений")
+            raise FormatError(ui_text("В архиве нет изображений"))
         for n in imgs:
             self.parts.append((Path(n).stem, f'<p align="center"><img src="z:{n}"/></p>', {}))
         self.meta.title = Path(path).stem
@@ -1642,7 +1669,7 @@ class Pdf(Source):
         self.Qt = Qt
         self.doc = QPdfDocument()
         if self.doc.load(str(path)) != QPdfDocument.Error.None_:
-            raise FormatError("PDF не открыт (повреждён или защищён паролем)")
+            raise FormatError(ui_text("PDF не открыт (повреждён или защищён паролем)"))
         self.count = self.doc.pageCount()
         F = QPdfDocument.MetaDataField
         self.meta.title = title or (self.doc.metaData(F.Title) or "") or Path(path).stem
@@ -1698,7 +1725,7 @@ class Djvu(Pdf):
     def __init__(self, path):
         exe = shutil.which("ddjvu")
         if not exe:
-            raise FormatError("Для DJVU нужен DjVuLibre (ddjvu)")
+            raise FormatError(ui_text("Для DJVU нужен DjVuLibre (ddjvu)"))
         st = Path(path).stat()
         key = re.sub(r"\W", "_", Path(path).stem)[:40] + f"_{int(st.st_mtime)}_{st.st_size}.pdf"
         out = CACHE / key
@@ -1715,7 +1742,7 @@ def open_source(path) -> Source:
     p = str(path)
     ext = Path(p).suffix.lower()
     if not Path(p).is_file():
-        raise FormatError("Файл не найден")
+        raise FormatError(ui_text("Файл не найден"))
     try:
         if ext == ".epub": return Epub(p)
         if ext in (".fb2", ".fbz"): return Fb2(p)
@@ -1746,7 +1773,7 @@ def open_source(path) -> Source:
                     return src
                 except ImportError:
                     raise FormatError("AZW3/HUFF-CDIC: pip install mobi")
-        raise FormatError(f"Формат {ext} не поддержан")
+        raise FormatError(f"{ui_text('Формат ')}{ext}{ui_text(' не поддержан')}")
     except FormatError:
         raise
     except Exception as e:
@@ -2082,11 +2109,12 @@ class Presentation(Parts):
         return style, "".join(parts)
 
     def _slide(self, number, title, blocks, images, notes="", rich=False, title_html=None):
-        html_parts = [title_html or f"<h1>{html.escape(title or f'Слайд {number}')}</h1>"]
+        html_parts = [title_html or h1_html(title or f"Слайд {number}")]
         html_parts += [x if rich else f"<p>{html.escape(x)}</p>" for x in blocks if x.strip()]
         html_parts += [f'<img src="z:{html.escape(x, True)}"/>' for x in images]
         if notes.strip():
-            html_parts.append(f"<p><i>Заметки: {html.escape(notes.strip())}</i></p>")
+            html_parts.append(
+                f'<p>{_AUTO_NOTES}Заметки: {html.escape(notes.strip())}</i></p>')
         self.parts.append((title[:90] or f"Слайд {number}", "".join(html_parts), {}))
         self.toc.append((0, title[:90] or f"Слайд {number}", number - 1, ""))
 
@@ -2316,7 +2344,7 @@ class OfficePresentation(Presentation):
             for i, lines in enumerate(slides, 1):
                 title = lines[0] if lines else f"Слайд {i}"
                 body = lines[1:]
-                html_parts = [f"<h1>{html.escape(title)}</h1>"]
+                html_parts = [h1_html(title)]
                 html_parts += [f"<p>{html.escape(x)}</p>" for x in body if x.strip()]
                 self.parts.append((title[:90] or f"Слайд {i}", "".join(html_parts), {}))
             self.finalize()
@@ -2351,7 +2379,8 @@ class ChmAny(Parts):
         if not self.tmp.exists() or not any(self.tmp.rglob("*.htm*")):
             self.tmp.mkdir(parents=True, exist_ok=True)
             if not _fx.decompile_chm(path, self.tmp):
-                raise FormatError("CHM: нужен 7-Zip (на Windows достаточно штатного hh.exe)")
+                raise FormatError(ui_text(
+                    "CHM: нужен 7-Zip (на Windows достаточно штатного hh.exe)"))
         files = sorted(str(p) for p in self.tmp.rglob("*") if p.suffix.lower() in (".htm", ".html"))
         order = []
         hhc = next(self.tmp.rglob("*.hhc"), None)
@@ -2372,7 +2401,7 @@ class ChmAny(Parts):
             if h.strip():
                 self.parts.append((t or _P(f).stem, h, a))
         if not self.parts:
-            raise FormatError("CHM: не найдено HTML-содержимое")
+            raise FormatError(ui_text("CHM: не найдено HTML-содержимое"))
         self.meta.title = _P(path).stem
         self.finalize()
 
@@ -2419,8 +2448,9 @@ class OfficeDoc(Parts):
         if not txt or not txt.strip():
             txt = _fx.legacy_office_text(path)
         if not txt or not txt.strip():
-            raise FormatError("DOC: не удалось извлечь текст. Установите Word/LibreOffice/antiword "
-                              "или пересохраните файл в .docx")
+            raise FormatError(ui_text(
+                "DOC: не удалось извлечь текст. Установите Word/LibreOffice/antiword "
+                "или пересохраните файл в .docx"))
         t = Txt(path, txt)
         self.parts, self.meta, self.toc, self.count = t.parts, t.meta, t.toc, t.count
         self.meta.title = self.meta.title or _P(path).stem
@@ -2441,12 +2471,12 @@ class ComicAny(Parts):
             self.tmp = CACHE / ("cb_" + _re.sub(r"\W", "_", _P(path).stem)[:40])
             if not self.tmp.exists():
                 if not _fx.extract_archive(path, self.tmp):
-                    raise FormatError("CBR/CB7/CBT: нужен 7-Zip")
+                    raise FormatError(ui_text("CBR/CB7/CBT: нужен 7-Zip"))
             names = sorted((str(p) for p in self.tmp.rglob("*") if p.suffix.lower() in
                             (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")), key=_natural_key)
             self._files = names
         if not names:
-            raise FormatError("В архиве нет изображений")
+            raise FormatError(ui_text("В архиве нет изображений"))
         for i, n in enumerate(names):
             k = f"z:{n}" if self.z else f"file:{n}"
             self.parts.append((_P(n).stem, f'<p align="center"><img src="{html.escape(k, True)}"/></p>', {}))
@@ -2519,7 +2549,7 @@ class Fb3(Source):
             for s in secs:
                 self.sections.append(s)
         if not self.sections:
-            raise FormatError("FB3: не найдено тело книги")
+            raise FormatError(ui_text("FB3: не найдено тело книги"))
         self.count = len(self.sections)
         self._n = 0
         for i, s in enumerate(self.sections):
@@ -2666,12 +2696,12 @@ def _archive_source(path):
     dest = CACHE / ("arc_" + key)
     if not (dest.is_dir() and any(dest.rglob("*"))):
         if not _fx.extract_archive(path, dest):
-            raise FormatError("Архив: нужен 7-Zip (или UnRAR)")
+            raise FormatError(ui_text("Архив: нужен 7-Zip (или UnRAR)"))
     prio = (".fb2", ".epub", ".pdf", ".txt", ".docx", ".html", ".djvu", ".mobi", ".rtf",
             ".odt", ".pptx", ".odp", ".ppt")
     files = [p for p in dest.rglob("*") if p.is_file() and p.suffix.lower() in _BASE_EXTS]
     if not files:
-        raise FormatError("В архиве не найдено книг")
+        raise FormatError(ui_text("В архиве не найдено книг"))
     files.sort(key=lambda p: (prio.index(p.suffix.lower()) if p.suffix.lower() in prio else 99,
                               str(p).lower()))
     return _orig_open(str(files[0]))
