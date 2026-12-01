@@ -1,6 +1,6 @@
 """Пути, настройки, темы, визуальный язык приложения."""
 from __future__ import annotations
-import copy, json, os, sys, threading
+import copy, functools, json, os, sys, threading
 from pathlib import Path
 
 APP, VER = "LightRead", "1.1.0"
@@ -263,6 +263,7 @@ def hms(sec):
     return (f"{h} {'h' if en else 'ч'} " if h else "") + f"{m} {'min' if en else 'мин'}"
 
 
+@functools.lru_cache(maxsize=8192)
 def norm(p):
     s = os.path.abspath(os.path.normpath(str(p)))
     if os.name == "nt":

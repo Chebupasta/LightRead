@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, book INTEGER, chapter I
 CREATE TABLE IF NOT EXISTS stats(day TEXT, book INTEGER, seconds REAL, pages INTEGER, PRIMARY KEY(day,book));
 CREATE INDEX IF NOT EXISTS i_title ON books(title); CREATE INDEX IF NOT EXISTS i_read ON books(last_read);
 CREATE INDEX IF NOT EXISTS i_fhash ON books(fhash);
+CREATE INDEX IF NOT EXISTS i_missing ON books(missing_since);
 CREATE INDEX IF NOT EXISTS i_book_tag_book ON book_tag(book);
 CREATE INDEX IF NOT EXISTS i_coll_book_book ON coll_book(book);
 CREATE INDEX IF NOT EXISTS i_marks_book ON marks(book);

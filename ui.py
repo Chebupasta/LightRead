@@ -2081,6 +2081,7 @@ class Win(QMainWindow):
 
         m = self.menuBar().addMenu("Файл")
         m.addAction("Открыть файл…", self.open_file)
+        m.addAction("Открывать книги по умолчанию…", self.file_associations)
         m.addAction("Выбрать папку библиотеки…", self.folders)
         m.addAction("Добавить папку…", self.add_folder)
         m.addAction("Сканировать", self.scan)
@@ -2460,7 +2461,7 @@ class Win(QMainWindow):
             self.watcher.directoryChanged.connect(self._fs_changed)
             self.watcher.fileChanged.connect(self._fs_changed)
             self._fs_timer = QTimer(self); self._fs_timer.setSingleShot(True)
-            self._fs_timer.setInterval(900); self._fs_timer.timeout.connect(self.scan)
+            self._fs_timer.setInterval(900); self._fs_timer.timeout.connect(self._fs_rescan)
         paths = []
         for root in S["folders"]:
             base = Path(root)
@@ -2476,8 +2477,12 @@ class Win(QMainWindow):
             self.watcher.addPaths(paths)
 
     def _fs_changed(self, _path):
+        # вместо обхода всего дерева на каждое событие — один отложенный проход
         self._fs_timer.start()
+
+    def _fs_rescan(self):
         self.update_watcher()
+        self.scan()
 
     def folders(self):
         """Выбрать корневую папку: сканируется она и все вложенные папки."""
@@ -2553,6 +2558,36 @@ class Win(QMainWindow):
         self.covers.finishedAll.connect(lambda: (
             self.say("Обложки готовы", 3000), self.notify("Обложки готовы")))
         self.covers.start()
+
+    def file_associations(self):
+        """Назначить/снять ассоциации книг с LightRead (Windows, без прав admin)."""
+        import assoc
+        if os.name != "nt":
+            QMessageBox.information(self, ui_text("Открывать книги по умолчанию…"),
+                                    ui_text("Доступно только в Windows."))
+            return
+        count = len(assoc.extensions())
+        if assoc.is_registered():
+            question = ui_text("Вернуть прежние ассоциации файлов?")
+        else:
+            question = (f"{ui_text('Сделать LightRead приложением по умолчанию для форматов: ')}"
+                        f"{count}\n{ui_text('(только для текущего пользователя)')}")
+        if QMessageBox.question(self, ui_text("Открывать книги по умолчанию…"), question,
+                                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            ok = assoc.unregister() if assoc.is_registered() else assoc.register()
+        except Exception as e:
+            QMessageBox.warning(self, ui_text("Открывать книги по умолчанию…"),
+                                f"{ui_text('Не удалось изменить ассоциации: ')}{e}")
+            return
+        if ok and not assoc.is_registered():
+            QMessageBox.information(self, ui_text("Открывать книги по умолчанию…"),
+                                    ui_text("Ассоциации сняты."))
+        elif ok:
+            QMessageBox.information(self, ui_text("Открывать книги по умолчанию…"),
+                                    ui_text("Ассоциации установлены. Если Windows оставит другую "
+                                            "программу, выберите LightRead через «Открыть с помощью»."))
 
     def open_file(self):
         extensions = " ".join(f"*{ext}" for ext in sorted(EXTS))
@@ -2998,12 +3033,14 @@ class Win(QMainWindow):
         d = SettingsDialog(dict(S), self)
 
         def accepted(dlg):
+            lang_changed = dlg.s.get("language") != S.get("language")
             S.update(dlg.s); S.save()
             self.apply_auto_theme()
             apply_theme(S["theme"], force=True)
-            apply_language_everywhere()
-            for r in self.readers:
-                r.retranslate()
+            if lang_changed:
+                apply_language_everywhere()
+                for r in self.readers:
+                    r.retranslate()
             self.set_view(S["view"]); self.reload()
 
         self.open_dialog_tab(d, "Настройки", accepted)

@@ -196,6 +196,17 @@ T = {
     "Скачано: ": "Downloaded: ", "Цель на сегодня: ": "Today's goal: ",
     ". Копия: ": ". Copy: ",
     "Удалено книг без файла: ": "Removed books with missing files: ",
+    "Открывать книги по умолчанию…": "Open books by default…",
+    "Доступно только в Windows.": "Windows only.",
+    "Вернуть прежние ассоциации файлов?": "Restore previous file associations?",
+    "Сделать LightRead приложением по умолчанию для форматов: ":
+        "Make LightRead the default app for formats: ",
+    "(только для текущего пользователя)": "(current user only)",
+    "Не удалось изменить ассоциации: ": "Could not change associations: ",
+    "Ассоциации сняты.": "Associations removed.",
+    "Ассоциации установлены. Если Windows оставит другую программу, "
+    "выберите LightRead через «Открыть с помощью».":
+        "Associations set. If Windows keeps another app, choose LightRead via “Open with”.",
     "Озвучка: вкл/выкл": "Read aloud: on/off", "Следующая страница": "Next page",
     "Удалить ": "Delete ", " файлов с диска?": " files from disk?",
     "Удалить коллекцию?": "Delete the collection?", "Удалить метку?": "Delete the tag?",
