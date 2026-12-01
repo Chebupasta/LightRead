@@ -167,6 +167,9 @@ def _odf_styles(roots):
 class QtHtml(HTMLParser):
     SKIP = {"script", "style", "head", "noscript", "svg", "form", "input", "button", "select",
             "textarea", "iframe", "object", "embed", "video", "audio", "nav", "link", "meta", "base"}
+    # У этих тегов нет закрывающей пары — иначе счётчик skip остаётся открытым и книга пустая
+    VOID = {"link", "meta", "base", "input", "embed", "br", "hr", "img",
+            "source", "area", "col", "param", "track", "wbr"}
     H = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
     IN = {"b": "b", "strong": "b", "i": "i", "em": "i", "cite": "i", "dfn": "i", "var": "i",
           "u": "u", "ins": "u", "s": "s", "strike": "s", "del": "s", "sub": "sub", "sup": "sup",
@@ -196,7 +199,9 @@ class QtHtml(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
         if tag in self.SKIP:
-            self.skip += 1; return
+            if tag not in self.VOID:
+                self.skip += 1
+            return
         if self.skip:
             return
         if a.get("id"):
@@ -246,7 +251,9 @@ class QtHtml(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag in self.SKIP:
-            self.skip = max(0, self.skip - 1); return
+            if tag not in self.VOID:
+                self.skip = max(0, self.skip - 1)
+            return
         if self.skip:
             return
         if tag == "title":
@@ -368,6 +375,11 @@ def localize_html(h):
 
 def toc_from_headings(h, heads, limit=180000):
     """Содержание по заголовкам: глава + смещение в тексте (pos:N)."""
+    try:
+        # смещение должно совпадать с QTextDocument ридера, а не с formats.plain()
+        from views import chapter_text as _text
+    except Exception:
+        _text = lambda s: plain(s).rstrip("\n")
     cuts = [0]
     p = 0
     while p < len(h):
@@ -377,7 +389,7 @@ def toc_from_headings(h, heads, limit=180000):
     toc = []
     for lvl, pos, title in heads:
         ci = max(0, min(len(cuts) - 2, bisect.bisect_right(cuts, pos) - 1))
-        textpos = len(plain(h[cuts[ci]:max(cuts[ci], pos)]).rstrip("\n"))
+        textpos = len(_text(h[cuts[ci]:max(cuts[ci], pos)]).rstrip("\n"))
         toc.append((max(0, min(6, lvl - 1)), title or "…", ci, f"pos:{textpos}"))
     return toc
 
@@ -2109,7 +2121,13 @@ class Presentation(Parts):
         return style, "".join(parts)
 
     def _slide(self, number, title, blocks, images, notes="", rich=False, title_html=None):
-        html_parts = [title_html or h1_html(title or f"Слайд {number}")]
+        # помечаем как авто только действительно сгенерированный заголовок
+        if title_html:
+            html_parts = [title_html]
+        elif title:
+            html_parts = [f"<h1>{html.escape(title)}</h1>"]
+        else:
+            html_parts = [h1_html(f"Слайд {number}")]
         html_parts += [x if rich else f"<p>{html.escape(x)}</p>" for x in blocks if x.strip()]
         html_parts += [f'<img src="z:{html.escape(x, True)}"/>' for x in images]
         if notes.strip():
@@ -2342,9 +2360,10 @@ class OfficePresentation(Presentation):
         if slides:
             Parts.__init__(self)
             for i, lines in enumerate(slides, 1):
+                generated = not lines or not lines[0]
                 title = lines[0] if lines else f"Слайд {i}"
                 body = lines[1:]
-                html_parts = [h1_html(title)]
+                html_parts = [h1_html(title) if generated else f"<h1>{html.escape(title)}</h1>"]
                 html_parts += [f"<p>{html.escape(x)}</p>" for x in body if x.strip()]
                 self.parts.append((title[:90] or f"Слайд {i}", "".join(html_parts), {}))
             self.finalize()

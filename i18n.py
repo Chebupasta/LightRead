@@ -94,7 +94,7 @@ T = {
     "Горизонтальный свайп листает страницы": "Horizontal swipe turns pages",
     "Скорость автопрокрутки": "Autoscroll speed", "Панель настройки при открытии": "Tuning panel on open",
     "Цель чтения не задана — F7 → Сервисы": "No reading goal — F7 → Services",
-    "Язык интерфейса": "Interface language", "Русский": "Russian", "English": "English",
+    "Язык интерфейса": "Interface language", "Русский": "Russian",
     "Здесь появятся недавно открытые книги": "Recently opened books will appear here",
     "Подготовка точного вида (PDF)…": "Preparing exact view (PDF)…", "Отмена": "Cancel",
     "Ошибка открытия": "Open error", "Нет файла": "File unavailable",
@@ -147,6 +147,9 @@ T = {
     "Удалить файлы…": "Delete files…", "Доступна версия: ": "Version available: ",
     "Резервная копия": "Backup", "Готово": "Done", "Копия сохранена.": "Backup saved.",
     "Восстановить": "Restore", "Восстановлено. Перезапустите LightRead.": "Restored. Restart LightRead.",
+    "Текущие библиотека и настройки будут заменены из копии. Продолжить?":
+        "The current library and settings will be replaced from the backup. Continue?",
+
     "ЧИТАЮ": "READING", "ПРОЧИТАНО": "FINISHED", "ПЛАН": "PLANNED",
     "Зазор колонок": "Column gap", "Масштаб, %": "Zoom, %", "Обрезать поля скана": "Crop scan margins",
     "Инверсия в тёмной теме": "Invert in dark theme", "Зазор между страницами": "Page gap",
@@ -194,8 +197,11 @@ T = {
     ". Копия: ": ". Copy: ", "Файл недоступен: ": "File unavailable: ",
     "Укажите файл книги": "Locate the book file", "Файл книги (*)": "Book file (*)",
     "Путь книги обновлён: ": "Book path updated: ",
+    "Найден файл: ": "Found file: ", "Использовать этот файл?": "Use this file?",
     "Озвучка: вкл/выкл": "Read aloud: on/off", "Следующая страница": "Next page",
     "Удалить ": "Delete ", " файлов с диска?": " files from disk?",
+    "Удалить коллекцию?": "Delete the collection?", "Удалить метку?": "Delete the tag?",
+    "Удалить правило?": "Delete the rule?",
     "Укажи URL релизов в настройках": "Set release URL in settings",
     "Не удалось проверить: ": "Check failed: ", "Синхронизация: данные отправлены": "Sync: data sent",
     "Не удалось обновить: ": "Update failed: ", "да": "yes", "нет": "no",
@@ -391,6 +397,22 @@ def ui_text(text):
 
 
 def _translate(obj, getter, setter, prop="_lr_text"):
+    # данные, которые меняются во время работы (TTS, счётчик совпадений), не кэшируем:
+    # переводим только текущий текст, не сохраняя его как «исходный»
+    if obj.property("_lr_dynamic"):
+        text = getter()
+        if not isinstance(text, str) or not text:
+            return
+        ru = S.get("language", "ru") == "ru"
+        converted = _canonical(text) if ru else _lookup(text)
+        if converted != text:
+            blocked = obj.signalsBlocked()
+            obj.blockSignals(True)
+            try:
+                setter(converted)
+            finally:
+                obj.blockSignals(blocked)
+        return
     original = obj.property(prop)
     if original is None:
         original = _canonical(getter())
@@ -525,6 +547,11 @@ def apply_language(root):
     widgets = [root] + list(root.findChildren(QWidget))
     ru = S.get("language", "ru") == "ru"
     for w in widgets:
+        if isinstance(w, QLabel) and w.property("_lr_hotkeys"):
+            # таблица горячих клавиш — две готовые локализации, не обычная строка
+            from ui import HOTKEYS_RU, HOTKEYS_EN
+            w.setText(HOTKEYS_RU if ru else HOTKEYS_EN)
+            continue
         if isinstance(w, QLabel) or isinstance(w, (QPushButton, QToolButton, QCheckBox, QGroupBox)):
             _translate(w, w.text, w.setText)
         if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit)):
@@ -601,3 +628,11 @@ def apply_language(root):
     for menu in root.findChildren(QMenu):
         _translate(menu, menu.title, menu.setTitle, "_lr_menu_title")
     _translate_internal_buttons(root)
+
+
+def apply_language_everywhere():
+    """Применить язык ко всем открытым окнам, включая стандартные строки Qt."""
+    from PySide6.QtWidgets import QApplication
+    install_qt_translator()
+    for top in QApplication.topLevelWidgets():
+        apply_language(top)

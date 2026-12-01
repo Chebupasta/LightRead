@@ -129,8 +129,9 @@ class Sync:
             row = lib.by_path(b.get("path", ""))
             if not row:
                 continue
+            # синхронизация не должна делать все книги «недавно прочитанными»
             lib.set_progress(row["id"], b.get("chapter", 0), b.get("pos", 0),
-                             b.get("progress", 0), b.get("pages", 0))
+                             b.get("progress", 0), b.get("pages", 0), touch=False)
             lib.set_field(row["id"], status=b.get("status", "new"),
                           favorite=b.get("favorite", 0),
                           rsettings=b.get("rsettings", ""), seconds=b.get("seconds", 0))
@@ -211,11 +212,12 @@ class StarDict:
         for line in ifo.read_text("utf-8", "replace").splitlines():
             if "=" in line:
                 k, v = line.split("=", 1); info[k.strip()] = v.strip()
-        base = ifo.with_suffix("")
-        idx = base.with_suffix(".idx")
-        dz = Path(str(idx) + ".dz")
-        dfile = base.with_suffix(".dict")
-        ddz = Path(str(dfile) + ".dz")
+        # ifo может называться mydict.dict.ifo: отрезаем только расширение .ifo
+        stem = ifo.stem
+        idx = ifo.with_name(stem + ".idx")
+        dz = ifo.with_name(stem + ".idx.dz")
+        dfile = ifo.with_name(stem + ".dict")
+        ddz = ifo.with_name(stem + ".dict.dz")
         self.dicts.append(dict(name=info.get("bookname", ifo.stem), info=info,
                                idx=idx if idx.exists() else (dz if dz.exists() else None),
                                dic=dfile if dfile.exists() else (ddz if ddz.exists() else None),

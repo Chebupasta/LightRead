@@ -1085,7 +1085,9 @@ class TestHomeAndTabs(unittest.TestCase):
         self.assertFalse(Path(old_path).is_file())
         try:
             found = self.win.find_moved_book(self.win.lib.book(bid))
-            self.assertEqual(common.norm(found), common.norm(dst))
+            self.assertIsNotNone(found)
+            self.assertEqual(found[1], (1, 1))
+            self.assertEqual(common.norm(found[0]), common.norm(dst))
             self.win.open_book(bid)
             self.assertIsNotNone(self.win.reader)
             self.assertEqual(self.win.reader.bid, bid)
@@ -1174,6 +1176,89 @@ class TestNoteEditor(unittest.TestCase):
         finally:
             reader.close()
             lib.c.close()
+
+
+class TestReviewFixes(unittest.TestCase):
+    def new_lib(self):
+        d = Path(tempfile.mkdtemp(prefix="lr_review_"))
+        lib = libmod.Library(path=str(d / "lib.db"))
+        def add(name):
+            p = d / name
+            p.write_text("x", encoding="utf-8")
+            return lib.upsert(dict(path=str(p), fmt="fb2", title=name, author="", series="",
+                                   seq=0, lang="", annotation="", genres="",
+                                   size=p.stat().st_size, mtime=p.stat().st_mtime, fhash=name))
+        return lib, add
+
+    def test_fts_search_returns_book_of_note(self):
+        lib, add = self.new_lib()
+        a, b = add("a.fb2"), add("b.fb2")
+        lib.note_add(b, 0, 0, 1, "", "УНИКАЛЬНЫЙ_МАРКЕР_777", "")
+        self.assertEqual([r["id"] for r in lib.books(search="УНИКАЛЬНЫЙ_МАРКЕР_777")], [b])
+
+    def test_fts_uppercase_operator_is_safe(self):
+        lib, add = self.new_lib()
+        add("a.fb2")
+        self.assertEqual(lib.books(search="NOT"), [])
+
+    def test_html_void_tags_do_not_blank_book(self):
+        h = '<html><head><meta charset="utf-8"></head><body><p>Hello book</p></body></html>'
+        p = formats.QtHtml(lambda s: "")
+        p.feed(h)
+        self.assertIn("Hello book", "".join(p.o))
+
+    def test_print_uses_qrectf(self):
+        self.assertTrue(hasattr(reader_mod, "QRectF"))
+
+    def test_merge_preserves_stats_and_progress(self):
+        lib, add = self.new_lib()
+        a, b = add("a.fb2"), add("b.fb2")
+        lib.stats_add(a, 10, 1); lib.stats_add(b, 20, 2)
+        lib.set_progress(b, 3, 40, 0.7, 100)
+        self.assertEqual(lib._merge_books(a, b), None)
+        row = lib.book(a)
+        self.assertEqual(row["seconds"], 30)
+        self.assertEqual(row["progress"], 0.7)
+        self.assertEqual(lib.q("SELECT SUM(seconds) s FROM stats WHERE book=?", (a,))[0]["s"], 30)
+        self.assertIsNone(lib.book(b))
+
+    def test_sync_progress_keeps_last_read(self):
+        lib, add = self.new_lib()
+        b = add("a.fb2")
+        lib.set_progress(b, 0, 0, 0.5, 10)
+        before = lib.book(b)["last_read"]
+        lib.set_progress(b, 2, 30, 0.8, 20, touch=False)
+        self.assertEqual(lib.book(b)["last_read"], before)
+
+    def test_settings_do_not_mutate_defaults(self):
+        before = list(common.DEFAULTS["folders"])
+        try:
+            common.S["folders"].append("C:/never-real")
+            self.assertEqual(common.DEFAULTS["folders"], before)
+        finally:
+            common.S["folders"] = before
+            common.S.save()
+
+    def test_stardict_dotted_basename(self):
+        d = Path(tempfile.mkdtemp(prefix="lr_dict_"))
+        (d / "my.dict.ifo").write_text("bookname=Test\n", encoding="utf-8")
+        (d / "my.dict.idx").write_bytes(b"")
+        (d / "my.dict.dict").write_bytes(b"")
+        sd = services.StarDict([str(d)])
+        self.assertTrue(sd.dicts)
+        self.assertEqual(sd.dicts[0]["idx"].name, "my.dict.idx")
+        self.assertEqual(sd.dicts[0]["dic"].name, "my.dict.dict")
+
+    def test_dynamic_label_is_not_clobbered(self):
+        label = QLabel("Озвучка: live")
+        label.setProperty("_lr_dynamic", True)
+        old = common.S["language"]
+        try:
+            common.S["language"] = "en"
+            i18n.apply_language(label)
+            self.assertEqual(label.text(), "Озвучка: live")
+        finally:
+            common.S["language"] = old
 
 
 if __name__ == "__main__":

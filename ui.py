@@ -22,7 +22,8 @@ from common import (S, DATA, DB, COVERS, THEMES, VER, SEMANTIC, ACCENTS, PRESENT
 from formats import ALL_EXTS, open_source, open_source_no_cover, read_meta, plain, FormatError
 from library import Library
 from reader import Reader
-from i18n import apply_language, ui_text, file_dialog_options
+from i18n import (apply_language, ui_text, file_dialog_options,
+                  apply_language_everywhere)
 from views import PDF_LOCK
 from theming import apply_theme, chrome
 
@@ -749,7 +750,9 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         bb.button(QDialogButtonBox.Ok).setDefault(True)
         lay.addWidget(bb)
-        QTimer.singleShot(0, lambda: self.tabs.widget(0).setFocus())
+        QTimer.singleShot(0, lambda: next(
+            (w for w in self.tabs.widget(0).findChildren(QWidget)
+             if w.focusPolicy() != Qt.NoFocus), self.tabs).setFocus())
 
     def set(self, k, v):
         self.s[k] = v
@@ -2242,9 +2245,13 @@ class Win(QMainWindow):
             m.addAction("Изменить правило…", lambda: self.edit_smart(f["value"]))
             m.addAction("Удалить правило", lambda: self.del_smart(f["value"]))
         if f and f.get("kind") == "coll":
-            m.addAction("Удалить коллекцию", lambda: (self.lib.coll_drop(f["value"]), self.reload()))
+            m.addAction("Удалить коллекцию",
+                        lambda: self._confirm_drop(ui_text("Удалить коллекцию?"),
+                                                   lambda: self.lib.coll_drop(f["value"])))
         if f and f.get("kind") == "tag":
-            m.addAction("Удалить метку", lambda: (self.lib.tag_drop(f["value"]), self.reload()))
+            m.addAction("Удалить метку",
+                        lambda: self._confirm_drop(ui_text("Удалить метку?"),
+                                                   lambda: self.lib.tag_drop(f["value"])))
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def new_smart(self):
@@ -2267,10 +2274,18 @@ class Win(QMainWindow):
             S["smart"] = [new if x.get("name") == name else x for x in S.get("smart", [])]
             S.save(); self.reload()
 
+    def _confirm_drop(self, question, action):
+        if QMessageBox.question(self, ui_text("Удалить"), question,
+                                QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes:
+            action()
+            self.reload()
+
     def del_smart(self, name):
-        S["smart"] = [x for x in S.get("smart", []) if x.get("name") != name]
-        self.flt = None
-        S.save(); self.reload()
+        def drop():
+            S["smart"] = [x for x in S.get("smart", []) if x.get("name") != name]
+            self.flt = None
+            S.save()
+        self._confirm_drop(f"{ui_text('Удалить правило?')}\n{name}", drop)
 
     def ask_text_tab(self, title, placeholder, on_ok):
         d = QDialog(self)
@@ -2591,18 +2606,30 @@ class Win(QMainWindow):
             if len(found) >= 64:
                 break
         found.sort(reverse=True)
-        return found[0][1] if found else None
+        return (found[0][1], found[0][0]) if found else None
 
     def restore_book_path(self, bid, row):
         """Возвращает актуальную запись или None, если файл указать не удалось."""
-        path = self.find_moved_book(row)
+        found = self.find_moved_book(row)
+        path = found[0] if found else None
+        # только точное совпадение по размеру и времени можно перевязать молча
+        if found and found[1] != (1, 1):
+            text = f"{ui_text('Найден файл: ')}{path}\n{ui_text('Использовать этот файл?')}"
+            if QMessageBox.question(self, ui_text("Укажите файл книги"), text,
+                                    QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+                path = None
         if not path:
             path, _ = QFileDialog.getOpenFileName(
                 self, ui_text("Укажите файл книги"), str(Path(row["path"]).parent),
                 ui_text("Файл книги (*)"), options=file_dialog_options())
         if not path or not Path(path).is_file():
             return None
-        bid = self.lib.set_path(bid, path)
+        bid, merged = self.lib.set_path(bid, path)
+        if merged:
+            # открытые reader'ы ссылаются на удалённую запись
+            for r in list(self.readers):
+                if getattr(r, "bid", None) in (bid, merged):
+                    r.close()
         new = self.lib.book(bid)
         if not new or not Path(new["path"]).is_file():
             return None
@@ -3015,8 +3042,7 @@ class Win(QMainWindow):
             S.update(dlg.s); S.save()
             self.apply_auto_theme()
             apply_theme(S["theme"], force=True)
-            for top in QApplication.topLevelWidgets():
-                apply_language(top)
+            apply_language_everywhere()
             for r in self.readers:
                 r.retranslate()
             self.set_view(S["view"]); self.reload()
@@ -3146,16 +3172,23 @@ class Win(QMainWindow):
             options=file_dialog_options())
         if not p:
             return
+        if QMessageBox.question(
+                self, ui_text("Восстановить"),
+                ui_text("Текущие библиотека и настройки будут заменены из копии. Продолжить?"),
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
         with zipfile.ZipFile(p) as z:
             z.extractall(DATA)
-        QMessageBox.information(self, "Готово", "Восстановлено. Перезапустите LightRead.")
+        QMessageBox.information(self, ui_text("Готово"),
+                                ui_text("Восстановлено. Перезапустите LightRead."))
 
     def hotkeys(self):
         d = QDialog(self)
         d.setWindowTitle("Горячие клавиши")
         d.setAccessibleName("Горячие клавиши")
         lay = QVBoxLayout(d)
-        label = QLabel(HOTKEYS_EN if S.get("language") == "en" else HOTKEYS_RU)
+        label = QLabel(HOTKEYS_RU)
+        label.setProperty("_lr_hotkeys", True)
         label.setObjectName("ShortcutSheet")
         label.setWordWrap(True)
         label.setMaximumWidth(900)

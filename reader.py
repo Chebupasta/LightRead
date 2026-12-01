@@ -2,7 +2,7 @@
 import html, json, re, time, weakref
 from collections import OrderedDict
 from pathlib import Path
-from PySide6.QtCore import Qt, QTimer, QUrl, QPoint, QSize, QRect, QThread, QEventLoop, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, QPoint, QSize, QRect, QRectF, QThread, QEventLoop, Signal
 from PySide6.QtGui import (QAction, QDesktopServices, QGuiApplication, QKeySequence, QIcon,
                            QPixmap, QPainter, QColor, QFont, QPen, QShortcut)
 from PySide6.QtWidgets import (QMainWindow, QDockWidget, QTabWidget, QTreeWidget, QTreeWidgetItem,
@@ -16,15 +16,19 @@ from common import S, HL, THEMES, theme, norm_theme, hms, ACCENT, PDF_LOCK, OFFI
 from formats import open_source, open_source_no_cover, open_exact_source, FormatError, plain
 from views import ReflowView, FixedView, pick_font, chapter_text
 from services import Tts, StarDict
-from i18n import apply_language, ui_text, file_dialog_options
+from i18n import (apply_language, ui_text, file_dialog_options,
+                  apply_language_everywhere)
 from theming import apply_theme, chrome
 
-_AUTO_TITLE = re.compile(r"^(Часть|Part|Глава|Chapter|Раздел|Section|Слайд|Slide) \d+$")
-_AUTO_PLAIN = {"Начало", "Примечания", "Комментарии", "Beginning", "Notes", "Comments"}
+# Канонические авто-заголовки создаются только по-русски; чужие названия из книги не трогаем
+_AUTO_TITLE = re.compile(r"^(Часть|Глава|Раздел|Слайд) \d+$")
+_AUTO_PLAIN = {"Начало", "Примечания", "Комментарии"}
 
 
 def _auto_title(title):
     """Переводим только авто-заголовки, не трогая названия из книги."""
+    if S.get("language", "ru") != "en":
+        return title
     if _AUTO_TITLE.match(title or "") or title in _AUTO_PLAIN:
         return ui_text(title)
     return title
@@ -365,7 +369,8 @@ class Reader(QMainWindow):
         cached = office_faithful_cached(path)
         if cached:
             return cached
-        dlg = QProgressDialog("Подготовка точного вида (PDF)…", "Отмена", 0, 0, self)
+        dlg = QProgressDialog(ui_text("Подготовка точного вида (PDF)…"),
+                              ui_text("Отмена"), 0, 0, self)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.show()
@@ -573,7 +578,8 @@ class Reader(QMainWindow):
         self.sres.setAccessibleName("Результаты поиска")
         sv.addWidget(self.sq); sv.addWidget(self.sres)
         sr = QHBoxLayout()
-        self.scount = QLabel("0 совп.")
+        self.scount = QLabel(f"0{ui_text(' совп.')}")
+        self.scount.setProperty("_lr_dynamic", True)
         for txt, d in (("◀", -1), ("▶", 1)):
             b = QPushButton(txt); b.setFixedWidth(34)
             b.clicked.connect(lambda _=False, dd=d: self.search_step(dd))
@@ -589,7 +595,9 @@ class Reader(QMainWindow):
         self.tabs.addTab(dw, "Словарь")
         vw = QWidget(); vvl = QVBoxLayout(vw)
         self.tts_now = QLabel("Озвучка не активна"); self.tts_now.setWordWrap(True)
+        self.tts_now.setProperty("_lr_dynamic", True)
         self.tts_next_label = QLabel("—"); self.tts_next_label.setWordWrap(True)
+        self.tts_next_label.setProperty("_lr_dynamic", True)
         vvl.addWidget(QLabel("Сейчас читает:"))
         vvl.addWidget(self.tts_now)
         vvl.addWidget(QLabel("Далее:"))
@@ -695,9 +703,15 @@ class Reader(QMainWindow):
         self.tree.expandToDepth(0)
 
     def retranslate(self):
-        """Обновить строки, которые строятся вручную (оглавление, статус главы)."""
+        """Обновить строки, которые строятся вручную и зависят от языка."""
         self.fill_toc()
+        # сгенерированные подписи в главе переводятся при показе — перезагружаем её,
+        # сохранив позицию и заново привязав заметки к их якорям
+        self.refresh_notes()
         self.on_changed()
+        self._tts_labels()
+        if getattr(self, "_hit_q", ""):
+            self.scount.setText(f"{getattr(self, '_hit_n', 0)}{ui_text(' совп.')}")
 
     @staticmethod
     def _page_from_anchor(anchor):
@@ -1055,7 +1069,7 @@ class Reader(QMainWindow):
             return
         self.sres.clear()
         n = self.view.count if self.fixed else self.src.count
-        pd = QProgressDialog("Поиск…", "Отмена", 0, n, self)
+        pd = QProgressDialog(ui_text("Поиск…"), ui_text("Отмена"), 0, n, self)
         pd.setWindowModality(Qt.WindowModal)
         hits = 0
         ql = q.lower()
@@ -1096,6 +1110,7 @@ class Reader(QMainWindow):
                     self.sres.addItem(it)
                     hits += 1
         self._hit_q = q
+        self._hit_n = hits
         self._hit_i = -1
         self.scount.setText(f"{hits}{ui_text(' совп.')}")
         if self.fixed and not hits:
@@ -1148,10 +1163,14 @@ class Reader(QMainWindow):
             self.dres.setHtml("<hr>".join(f"<b>{n}</b><br>{t}" for n, t in res))
         else:
             self.dres.setHtml(
-                f"Словари не найдены или слово отсутствует.<br>"
-                f"<a href='https://ru.wiktionary.org/wiki/{word}'>Викисловарь</a> · "
-                f"<a href='https://translate.google.com/?text={word}'>Перевод</a><br><br>"
-                f"<i>Папка со словарями StarDict: F7 → Сервисы.</i>")
+                ui_text("Словари не найдены или слово отсутствует.<br>"
+                        "<a href='https://ru.wiktionary.org/wiki/")
+                + word
+                + ui_text("'>Викисловарь</a> · "
+                          "<a href='https://translate.google.com/?text=")
+                + word
+                + ui_text("'>Перевод</a><br><br>"
+                          "<i>Папка со словарями StarDict: F7 → Сервисы.</i>"))
 
     def _tts_clear(self):
         self._tts_timer.stop()
@@ -1304,8 +1323,13 @@ class Reader(QMainWindow):
         if key == "__reset__":
             from common import DEFAULTS
             keys = [k for k in self.tune.widgets] + ["bold", "align", "para_space", "gap"]
-            self.st.update({k: DEFAULTS[k] for k in keys if k in DEFAULTS})
-            if S.get("theme") != self.st["theme"]:
+            defaults = {k: DEFAULTS[k] for k in keys if k in DEFAULTS}
+            old_theme = S.get("theme")
+            self.st.update(defaults)
+            # сброс должен действовать и на другие книги, а не только на текущую
+            S.update(defaults)
+            S.save()
+            if old_theme != self.st["theme"]:
                 S["theme"] = self.st["theme"]
                 S.save()
                 apply_theme(self.st["theme"], force=True)
@@ -1356,15 +1380,21 @@ class Reader(QMainWindow):
         initial = dict(dlg.s)
 
         def accepted(d):
+            lang_changed = d.s.get("language") != initial.get("language")
             self.st.update(d.s)
             S.update({k: v for k, v in d.s.items() if k in S and v != initial.get(k)})
             S.save()
             self.apply({})
+            if lang_changed:
+                apply_language_everywhere()
+                for top in QApplication.topLevelWidgets():
+                    for r in getattr(top, "readers", []):
+                        r.retranslate()
             if S["save_per_book"]:
                 self.save_per_book()
 
         if win is not None and hasattr(win, "open_dialog_tab"):
-            win.open_dialog_tab(dlg, f"{ui_text('Настройки: ')}{(self.row['title'] or ui_text('Книга'))[:18]}", accepted)
+            win.open_dialog_tab(dlg, f"Настройки: {(self.row['title'] or 'Книга')[:18]}", accepted)
             return
         if dlg.exec():
             accepted(dlg)

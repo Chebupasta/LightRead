@@ -1,6 +1,6 @@
 """Пути, настройки, темы, визуальный язык приложения."""
 from __future__ import annotations
-import json, os, sys, threading
+import copy, json, os, sys, threading
 from pathlib import Path
 
 APP, VER = "LightRead", "1.1.0"
@@ -217,13 +217,13 @@ OFFICE_FMTS = ("docx", "docm", "dotx", "doc", "dot", "rtf", "odt", "ott") + PRES
 
 class Settings(dict):
     def __init__(self):
-        super().__init__(DEFAULTS)
+        super().__init__(copy.deepcopy(DEFAULTS))
         try:
             self.update(json.loads(SETFILE.read_text("utf-8")))
         except Exception:
             pass
         for k, v in DEFAULTS.items():
-            self.setdefault(k, v)
+            self.setdefault(k, copy.deepcopy(v))
         if self.get("theme") in THEME_ALIASES:
             self["theme"] = THEME_ALIASES[self["theme"]]
 

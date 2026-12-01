@@ -115,6 +115,41 @@ class Library:
             except sqlite3.Error:
                 self.fts_ok = False
 
+    def _merge_books(self, keep, gone):
+        """Перенести пользовательские данные из дублирующей записи в основную."""
+        with self.lock:
+            # stats имеет PRIMARY KEY(day,book): складываем, а не теряем второй ряд
+            for r in self.q("SELECT day,seconds,pages FROM stats WHERE book=?", (gone,)):
+                self.c.execute("INSERT INTO stats(day,book,seconds,pages) VALUES(?,?,?,?) "
+                               "ON CONFLICT(day,book) DO UPDATE SET "
+                               "seconds=seconds+excluded.seconds, pages=pages+excluded.pages",
+                               (r["day"], keep, r["seconds"], r["pages"]))
+            self.c.execute("DELETE FROM stats WHERE book=?", (gone,))
+            src, dst = self.book(gone), self.book(keep)
+            if src and dst:
+                newer = src if (src["last_read"] or 0) > (dst["last_read"] or 0) else dst
+                fields = dict(chapter=newer["chapter"], pos=newer["pos"], pages=newer["pages"],
+                              status=newer["status"], rsettings=newer["rsettings"] or dst["rsettings"],
+                              seconds=(dst["seconds"] or 0) + (src["seconds"] or 0),
+                              progress=max(dst["progress"] or 0, src["progress"] or 0),
+                              last_read=max(dst["last_read"] or 0, src["last_read"] or 0),
+                              favorite=int(bool(dst["favorite"]) or bool(src["favorite"])))
+                self.c.execute(f"UPDATE books SET {','.join(k + '=?' for k in fields)} WHERE id=?",
+                               (*fields.values(), keep))
+            for table in ("marks", "notes", "book_tag", "coll_book"):
+                self.c.execute(f"UPDATE OR IGNORE {table} SET book=? WHERE book=?", (keep, gone))
+            self.c.execute("DELETE FROM books WHERE id=?", (gone,))
+            self.c.commit()
+        gone_cover, keep_cover = COVERS / f"{gone}.png", COVERS / f"{keep}.png"
+        if gone_cover.exists():
+            try:
+                if keep_cover.exists():
+                    gone_cover.unlink()
+                else:
+                    gone_cover.rename(keep_cover)
+            except OSError:
+                pass
+
     def _dedupe_paths(self):
         """Слить строки, которые указывают на один и тот же файл."""
         rows = self.q("SELECT id,path FROM books ORDER BY id")
@@ -126,16 +161,7 @@ class Library:
                 if key != r["path"]:
                     self.x("UPDATE books SET path=? WHERE id=?", (key, r["id"]))
                 continue
-            old, new = r["id"], keepers[key]
-            for table in ("marks", "notes", "stats", "book_tag", "coll_book"):
-                self.c.execute(f"UPDATE OR IGNORE {table} SET book=? WHERE book=?", (new, old))
-            self.x("DELETE FROM books WHERE id=?", (old,))
-            old_cover, new_cover = COVERS / f"{old}.png", COVERS / f"{new}.png"
-            if new_cover.exists():
-                try:
-                    old_cover.unlink()
-                except OSError:
-                    pass
+            self._merge_books(keepers[key], r["id"])
 
     def q(self, sql, a=()):
         with self.lock:
@@ -177,34 +203,26 @@ class Library:
         return r[0] if r else None
 
     def set_path(self, bid, path):
-        """Перевязать книгу с новым местоположением файла, сохранив заметки и прогресс."""
+        """Перевязать книгу с новым местоположением файла.
+
+        Возвращает (id записи, id удалённого дубликата или None).
+        """
         old = self.book(bid)
         if not old:
-            return None
+            return None, None
         key = norm(path)
         dup = self.by_path(key)
         if dup and dup["id"] != bid:
             # файл уже есть в библиотеке — переносим все пользовательские данные
-            keep, gone = dup["id"], bid
-            with self.lock:
-                for t in ("marks", "notes", "stats", "book_tag", "coll_book"):
-                    self.c.execute(f"UPDATE OR IGNORE {t} SET book=? WHERE book=?", (keep, gone))
-                self.c.execute("DELETE FROM books WHERE id=?", (gone,))
-                self.c.commit()
-            gone_cover, keep_cover = COVERS / f"{gone}.png", COVERS / f"{keep}.png"
-            if keep_cover.exists():
-                try:
-                    gone_cover.unlink()
-                except OSError:
-                    pass
-            return keep
+            self._merge_books(dup["id"], bid)
+            return dup["id"], bid
         try:
             st = Path(path).stat()
             self.x("UPDATE books SET path=?,size=?,mtime=? WHERE id=?",
                    (key, st.st_size, st.st_mtime, bid))
         except OSError:
             self.x("UPDATE books SET path=? WHERE id=?", (key, bid))
-        return bid
+        return bid, None
 
     def _smart_match(self, b, r, tagged=None):
         if r.get("status") and b["status"] != r["status"]:
@@ -264,11 +282,14 @@ class Library:
             args = [like] * 4
             if self.fts_ok:
                 terms = re.findall(r"\w+", search, re.UNICODE)
-                match = " ".join(t + "*" for t in terms)
+                # FTS5 считает AND/OR/NOT операторами — строчные слова безопасны
+                match = " ".join(t.lower() + "*" for t in terms)
                 if not match:
                     match = '"' + search.replace('"', '""') + '"'
-                parts += ["id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?)",
-                          "id IN (SELECT rowid FROM marks_fts WHERE marks_fts MATCH ?)"]
+                parts += ["id IN (SELECT n.book FROM notes n JOIN notes_fts ON notes_fts.rowid=n.id "
+                          "WHERE notes_fts MATCH ?)",
+                          "id IN (SELECT m.book FROM marks m JOIN marks_fts ON marks_fts.rowid=m.id "
+                          "WHERE marks_fts MATCH ?)"]
                 args += [match, match]
             else:
                 parts += ["id IN (SELECT book FROM notes WHERE note LIKE ? OR text LIKE ?)",
@@ -283,15 +304,16 @@ class Library:
             sql += " ORDER BY " + ORDER.get(sort, "added DESC")
         return self.q(sql, a)
 
-    def set_progress(self, bid, ch, pos, prog, pages=0):
+    def set_progress(self, bid, ch, pos, prog, pages=0, touch=True):
         b = self.book(bid)
         if not b:
             return
         status = "read" if prog >= 0.995 else ("reading" if prog > 0.001 or b["status"] == "reading" else b["status"])
         if b["status"] == "planned" and prog <= 0.001:
             status = "planned"
+        last = time.time() if touch else (b["last_read"] or 0)
         self.x("UPDATE books SET chapter=?,pos=?,progress=?,pages=?,last_read=?,status=? WHERE id=?",
-               (ch, pos, min(1.0, prog), pages, time.time(), status, bid))
+               (ch, pos, min(1.0, prog), pages, last, status, bid))
 
     def set_field(self, bid, **kw):
         if kw:
