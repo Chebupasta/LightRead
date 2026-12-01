@@ -1058,7 +1058,7 @@ class StatsDialog(QDialog):
         rows = lib.stats()
         days = {r["day"]: (r["s"] or 0) for r in rows}
         self.days = days
-        total = lib.q("SELECT SUM(seconds) s FROM books")[0]["s"] or 0
+        total = lib.q("SELECT SUM(seconds) s FROM books WHERE missing_since=0")[0]["s"] or 0
         pages = sum(int(r["p"] or 0) for r in rows)
         streak = 0
         d = date.today()
@@ -1258,7 +1258,8 @@ class AllNotesDialog(QDialog):
     def reload(self):
         query = self.q.text().strip().lower()
         rows = self.lib.q("SELECT n.*, b.title btitle FROM notes n "
-                          "JOIN books b ON b.id=n.book ORDER BY n.created DESC")
+                          "JOIN books b ON b.id=n.book WHERE b.missing_since=0 "
+                          "ORDER BY n.created DESC")
         self.list.clear()
         for r in rows:
             hay = f"{r['note'] or ''} {r['text'] or ''} {r['btitle'] or ''}".lower()
@@ -1579,13 +1580,14 @@ class HomePage(QWidget):
 
     def refresh(self):
         lib = self.win.lib
-        total = lib.q("SELECT count(*) c FROM books")[0]["c"]
+        total = lib.q("SELECT count(*) c FROM books WHERE missing_since=0")[0]["c"]
         self.page_hint.setText(f"{total} {ui_text(_book_word(total))} {ui_text('в библиотеке · прогресс чтения')}")
         self.stat_values["books"].setText(str(total))
-        read_count = lib.q("SELECT count(*) c FROM books WHERE progress>=0.995 OR status='read'")[0]["c"]
+        read_count = lib.q("SELECT count(*) c FROM books WHERE missing_since=0 "
+                           "AND (progress>=0.995 OR status='read')")[0]["c"]
         reading_count = lib.q(
-            "SELECT count(*) c FROM books WHERE (progress>0.001 AND progress<0.995) "
-            "OR status='reading'")[0]["c"]
+            "SELECT count(*) c FROM books WHERE missing_since=0 AND "
+            "((progress>0.001 AND progress<0.995) OR status='reading')")[0]["c"]
         self.stat_values["read"].setText(str(read_count))
         self.stat_values["reading"].setText(str(reading_count))
         self.donut.set_parts([(read_count, "status.success"),
@@ -1606,11 +1608,16 @@ class HomePage(QWidget):
             streak += 1
             day -= timedelta(days=1)
         self.stat_values["streak"].setText(str(streak))
-        self.stat_values["marks"].setText(str(lib.q("SELECT count(*) c FROM marks")[0]["c"]))
-        self.stat_values["notes"].setText(str(lib.q("SELECT count(*) c FROM notes")[0]["c"]))
+        self.stat_values["marks"].setText(str(lib.q(
+            "SELECT count(*) c FROM marks m JOIN books b ON b.id=m.book "
+            "WHERE b.missing_since=0")[0]["c"]))
+        self.stat_values["notes"].setText(str(lib.q(
+            "SELECT count(*) c FROM notes n JOIN books b ON b.id=n.book "
+            "WHERE b.missing_since=0")[0]["c"]))
 
         quotes = lib.q("SELECT n.note note, b.title title FROM notes n "
-                       "JOIN books b ON b.id=n.book WHERE n.note<>'' LIMIT 500")
+                       "JOIN books b ON b.id=n.book WHERE n.note<>'' "
+                       "AND b.missing_since=0 LIMIT 500")
         if quotes:
             seed = sum(ord(c) for c in date.today().isoformat())
             q = quotes[seed % len(quotes)]
@@ -1625,7 +1632,7 @@ class HomePage(QWidget):
             self.quote.hide()
 
         rows = lib.q("SELECT id,title,author,progress FROM books "
-                     "WHERE last_read>0 AND progress>0.001 AND progress<0.995 "
+                     "WHERE missing_since=0 AND last_read>0 AND progress>0.001 AND progress<0.995 "
                      "ORDER BY last_read DESC LIMIT 1")
         if not rows:
             self.win._continue_id = None
@@ -2009,8 +2016,11 @@ class Win(QMainWindow):
         self.resize(min(1280, int(g.width() * 0.9)), min(840, int(g.height() * 0.9)))
         self.setAcceptDrops(True)
         self._build()
+        removed = self.lib.sync_missing()
         self.reload()
-        if not self.lib.q("SELECT id FROM books LIMIT 1"):
+        if removed:
+            self.say(f"{ui_text('Удалено книг без файла: ')}{removed}", 6000)
+        if not self.lib.q("SELECT id FROM books WHERE missing_since=0 LIMIT 1"):
             self.first_run()
         else:
             self.fetch_covers()
@@ -2031,7 +2041,8 @@ class Win(QMainWindow):
     def restore_session(self):
         ids = [int(x) for x in S.get("session_tabs", []) if str(x).isdigit()]
         for bid in ids:
-            if self.lib.book(bid):
+            row = self.lib.book(bid)
+            if row and not row["missing_since"] and Path(row["path"]).is_file():
                 self.open_book(bid)
         active = S.get("session_active")
         for r in self.readers:
@@ -2192,14 +2203,15 @@ class Win(QMainWindow):
             return it
 
         root = self.tree.invisibleRootItem()
-        node(root, f"{ui_text('Все книги')} ({self.lib.q('SELECT COUNT(*) c FROM books')[0]['c']})", None)
+        node(root, f"{ui_text('Все книги')} ("
+             f"{self.lib.q('SELECT COUNT(*) c FROM books WHERE missing_since=0')[0]['c']})", None)
         node(root, ui_text("Читаю"), dict(kind="status", value="reading"))
         node(root, ui_text("Прочитано"), dict(kind="status", value="read"))
         node(root, ui_text("Планирую"), dict(kind="status", value="planned"))
         node(root, ui_text("Непрочитанные"), dict(kind="unread"))
         node(root, ui_text("Избранное"), dict(kind="fav"))
         node(root, ui_text("Недавние"), dict(kind="recent"))
-        n_pres = self.lib.q("SELECT COUNT(*) c FROM books WHERE fmt IN (" +
+        n_pres = self.lib.q("SELECT COUNT(*) c FROM books WHERE missing_since=0 AND fmt IN (" +
                             ",".join("?" for _ in PRESENTATION_FMTS) + ")", PRESENTATION_FMTS)[0]["c"]
         pn = node(root, f"{ui_text('Презентации')} ({n_pres})", dict(kind="presentations"))
         present = self.lib.distinct("fmt")
@@ -2516,8 +2528,15 @@ class Win(QMainWindow):
 
     def scan_done(self, n):
         self.pb.hide()
+        removed = self.lib.sync_missing()
+        for r in list(self.readers):
+            row = self.lib.book(r.bid)
+            if row and (row["missing_since"] or not Path(row["path"]).is_file()):
+                r.close()
         self.say(f"{ui_text('Сканирование завершено: +')}{n}", 5000)
         self.notify(f"{ui_text('Сканирование завершено: +')}{n}")
+        if removed:
+            self.say(f"{ui_text('Удалено книг без файла: ')}{removed}", 6000)
         self.reload()
         self.fetch_covers()
 
@@ -2577,77 +2596,16 @@ class Win(QMainWindow):
         if data and data.get("id") is not None:
             self.open_book(data["id"])
 
-    def find_moved_book(self, row):
-        """Ищем файл, который переехал или был переименован, среди известных папок."""
-        old = Path(row["path"])
-        name = old.name.lower()
-        roots = []
-        for d in list(S.get("folders") or []) + list(self.lib.folders()):
-            p = Path(d)
-            if p.is_dir() and not any(norm(p) == norm(r) for r in roots):
-                roots.append(p)
-        found = []
-        for root in roots[:32]:
-            for dirpath, dirnames, files in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-                for f in files:
-                    if f.lower() != name:
-                        continue
-                    p = Path(dirpath) / f
-                    try:
-                        st = p.stat()
-                    except OSError:
-                        continue
-                    score = (int(st.st_size == (row["size"] or -1)),
-                             int(abs(st.st_mtime - (row["mtime"] or 0)) < 2))
-                    found.append((score, str(p)))
-                if len(found) >= 64:
-                    break
-            if len(found) >= 64:
-                break
-        found.sort(reverse=True)
-        return (found[0][1], found[0][0]) if found else None
-
-    def restore_book_path(self, bid, row):
-        """Возвращает актуальную запись или None, если файл указать не удалось."""
-        found = self.find_moved_book(row)
-        path = found[0] if found else None
-        # только точное совпадение по размеру и времени можно перевязать молча
-        if found and found[1] != (1, 1):
-            text = f"{ui_text('Найден файл: ')}{path}\n{ui_text('Использовать этот файл?')}"
-            if QMessageBox.question(self, ui_text("Укажите файл книги"), text,
-                                    QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
-                path = None
-        if not path:
-            path, _ = QFileDialog.getOpenFileName(
-                self, ui_text("Укажите файл книги"), str(Path(row["path"]).parent),
-                ui_text("Файл книги (*)"), options=file_dialog_options())
-        if not path or not Path(path).is_file():
-            return None
-        bid, merged = self.lib.set_path(bid, path)
-        if merged:
-            # открытые reader'ы ссылаются на удалённую запись
-            for r in list(self.readers):
-                if getattr(r, "bid", None) in (bid, merged):
-                    r.close()
-        new = self.lib.book(bid)
-        if not new or not Path(new["path"]).is_file():
-            return None
-        self.reload()
-        self.say(f"{ui_text('Путь книги обновлён: ')}{new['path']}", 5000)
-        return new
-
     def open_book(self, bid):
         QApplication.instance().setProperty("main_window", self)
         row = self.lib.book(bid)
-        if not row:
+        if not row or row["missing_since"]:
             return
         if not Path(row["path"]).is_file():
-            missing = row["path"]
-            row = self.restore_book_path(bid, row)
-            if row is None:
-                QMessageBox.warning(self, ui_text("Нет файла"), ui_text("Файл недоступен: ") + missing); return
-            bid = row["id"]
+            # книга без файла не отображается в библиотеке и не открывается
+            self.lib.mark_missing(bid)
+            self.reload()
+            return
         # Если книга уже открыта — просто активируем её окно.
         for r in self.readers:
             if getattr(r, "bid", None) == bid:
@@ -2717,9 +2675,9 @@ class Win(QMainWindow):
 
     def open_random_book(self):
         current = self.reader.bid if getattr(self, "reader", None) else -1
-        rows = self.lib.q("SELECT id FROM books WHERE id<>? ORDER BY RANDOM() LIMIT 1", (current,))
+        rows = self.lib.q("SELECT id FROM books WHERE missing_since=0 AND id<>? ORDER BY RANDOM() LIMIT 1", (current,))
         if not rows:
-            rows = self.lib.q("SELECT id FROM books ORDER BY RANDOM() LIMIT 1")
+            rows = self.lib.q("SELECT id FROM books WHERE missing_since=0 ORDER BY RANDOM() LIMIT 1")
         if rows:
             self.open_book(rows[0]["id"])
 
@@ -2756,7 +2714,7 @@ class Win(QMainWindow):
                 status.setText(ui_text("Ищу по всем книгам…"))
                 return
             rows = [(r["id"], r["path"], r["title"] or ui_text("Без названия"))
-                    for r in self.lib.q("SELECT id,path,title FROM books")]
+                    for r in self.lib.q("SELECT id,path,title FROM books WHERE missing_since=0")]
             status.setText(ui_text("Ищу по всем книгам…"))
             worker = _GlobalSearchWorker(query, rows, self)
             self._gsearch_worker = worker
@@ -2806,7 +2764,8 @@ class Win(QMainWindow):
                 ("Следующая страница", w.reader.view.next),
             ):
                 d.add(label, fn)
-        for r in w.lib.q("SELECT id,title,author FROM books ORDER BY last_read DESC LIMIT 200"):
+        for r in w.lib.q("SELECT id,title,author FROM books WHERE missing_since=0 "
+                         "ORDER BY last_read DESC LIMIT 200"):
             title = r["title"] or ui_text("Без названия")
             label = f"📖 {title}" + (f" — {r['author']}" if r["author"] else "")
             d.add(label, lambda bid=r["id"]: w.open_book(bid))

@@ -101,6 +101,8 @@ class Library:
                 self.c.execute("ALTER TABLE books ADD COLUMN manual_meta INTEGER DEFAULT 0")
             if "fhash" not in cols:
                 self.c.execute("ALTER TABLE books ADD COLUMN fhash TEXT DEFAULT ''")
+            if "missing_since" not in cols:
+                self.c.execute("ALTER TABLE books ADD COLUMN missing_since REAL DEFAULT 0")
             ncols = {r["name"] for r in self.c.execute("PRAGMA table_info(notes)")}
             if "anchor" not in ncols:
                 self.c.execute("ALTER TABLE notes ADD COLUMN anchor TEXT DEFAULT ''")
@@ -178,11 +180,11 @@ class Library:
         if old:
             if old[0]["manual_meta"]:
                 # метаданные, введённые вручную, сканер не перезаписывает
-                self.x("UPDATE books SET fmt=?,size=?,mtime=?,fhash=? WHERE id=?",
+                self.x("UPDATE books SET fmt=?,size=?,mtime=?,fhash=?,missing_since=0 WHERE id=?",
                        (d["fmt"], d["size"], d["mtime"], d.get("fhash", ""), old[0]["id"]))
             else:
                 self.x("UPDATE books SET fmt=?,title=?,author=?,series=?,seq=?,lang=?,annotation=?,genres=?,"
-                       "size=?,mtime=?,fhash=? WHERE id=?",
+                       "size=?,mtime=?,fhash=?,missing_since=0 WHERE id=?",
                        (d["fmt"], d["title"], d["author"], d["series"], d["seq"], d["lang"], d["annotation"],
                         d["genres"], d["size"], d["mtime"], d.get("fhash", ""), old[0]["id"]))
             return old[0]["id"]
@@ -202,27 +204,28 @@ class Library:
         r = self.q("SELECT * FROM books WHERE path=?", (norm(path),))
         return r[0] if r else None
 
-    def set_path(self, bid, path):
-        """Перевязать книгу с новым местоположением файла.
+    def mark_missing(self, bid):
+        """Отметить книгу, чей файл отсутствует (счётчик идёт с первого раза)."""
+        row = self.book(bid)
+        if row and not row["missing_since"]:
+            self.x("UPDATE books SET missing_since=? WHERE id=?", (time.time(), bid))
 
-        Возвращает (id записи, id удалённого дубликата или None).
-        """
-        old = self.book(bid)
-        if not old:
-            return None, None
-        key = norm(path)
-        dup = self.by_path(key)
-        if dup and dup["id"] != bid:
-            # файл уже есть в библиотеке — переносим все пользовательские данные
-            self._merge_books(dup["id"], bid)
-            return dup["id"], bid
-        try:
-            st = Path(path).stat()
-            self.x("UPDATE books SET path=?,size=?,mtime=? WHERE id=?",
-                   (key, st.st_size, st.st_mtime, bid))
-        except OSError:
-            self.x("UPDATE books SET path=? WHERE id=?", (key, bid))
-        return bid, None
+    def sync_missing(self, ttl_days=15):
+        """Скрыть книги без файла; вернуть пропавшие и удалить старше 15 дней."""
+        now, gone = time.time(), []
+        for r in self.q("SELECT id,path,missing_since FROM books"):
+            if Path(r["path"]).is_file():
+                if r["missing_since"]:
+                    self.x("UPDATE books SET missing_since=0 WHERE id=?", (r["id"],))
+                continue
+            since = r["missing_since"] or now
+            if now - since >= ttl_days * 86400:
+                gone.append(r["id"])
+            else:
+                self.x("UPDATE books SET missing_since=? WHERE id=?", (since, r["id"]))
+        for bid in gone:
+            self.remove(bid)
+        return len(gone)
 
     def _smart_match(self, b, r, tagged=None):
         if r.get("status") and b["status"] != r["status"]:
@@ -246,7 +249,7 @@ class Library:
             return False
         return True
 
-    def books(self, flt=None, search="", sort="added_desc"):
+    def books(self, flt=None, search="", sort="added_desc", include_missing=False):
         w, a = [], []
         f = flt or {}
         k = f.get("kind")
@@ -257,7 +260,8 @@ class Library:
                 tagged = {row["book"] for row in self.q(
                     "SELECT book FROM book_tag WHERE tag=?", (rule["tag"],))}
             rows = [r for r in self.q("SELECT * FROM books")
-                    if rule and self._smart_match(r, rule, tagged)]
+                    if rule and self._smart_match(r, rule, tagged)
+                    and (include_missing or not r["missing_since"])]
             if search:
                 q = f"%{search}%".lower()
                 rows = [r for r in rows if any(q in str(r[c] or "").lower()
@@ -297,6 +301,8 @@ class Library:
                 args += [like] * 4
             w.append("(" + " OR ".join(parts) + ")")
             a += args
+        if not include_missing:
+            w.append("missing_since=0")
         sql = "SELECT * FROM books" + (" WHERE " + " AND ".join(w) if w else "")
         if k == "recent":
             sql += " ORDER BY last_read DESC LIMIT 60"
@@ -358,6 +364,10 @@ class Library:
             col = "book"
             self.x(f"DELETE FROM {t} WHERE {col}=?", (bid,))
         self.x("DELETE FROM books WHERE id=?", (bid,))
+        try:
+            (COVERS / f"{bid}.png").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def distinct(self, field):
         return [r[0] for r in self.q(f"SELECT DISTINCT {field} FROM books WHERE {field}<>'' ORDER BY {field} COLLATE NOCASE")]
